@@ -777,3 +777,20 @@ export async function seedDefaultMasterData(): Promise<void> {
   }
   await batch.commit();
 }
+
+
+//Logic Chặn Khóa Quyền Nhận Sách khi Điểm < 50
+// 1. Kiểm tra điểm sàn tối thiểu
+const trustScore = reqData.current_trust_score ?? 100;
+if (trustScore < 50) {
+  throw new Error("Điểm tín nhiệm của bạn dưới 50 điểm. Quyền đặt giữ chỗ đang bị khóa (FR-07)!");
+}
+
+// 2. Kiểm tra thời hạn tạm khóa 7 ngày
+if (
+  reqData.hold_locked_until &&
+  reqData.hold_locked_until.toMillis() > Date.now()
+) {
+  const unlockDate = reqData.hold_locked_until.toDate().toLocaleString("vi-VN");
+  throw new Error(`Quyền đặt giữ chỗ của bạn đang bị tạm khóa đến: ${unlockDate}!`);
+}
