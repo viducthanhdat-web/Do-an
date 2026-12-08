@@ -6,9 +6,9 @@ const firestore_1 = require("firebase-admin/firestore");
 const v2_1 = require("firebase-functions/v2");
 const https_1 = require("firebase-functions/v2/https");
 const scheduler_1 = require("firebase-functions/v2/scheduler");
-(0, v2_1.setGlobalOptions)({ region: "asia-southeast1", maxInstances: 10 });
+(0, v2_1.setGlobalOptions)({ region: "asia-east1", maxInstances: 10 });
 const app = (0, app_1.initializeApp)();
-const FIRESTORE_DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "ai-studio-planit-c53a22dd-bec2-45c8-8ceb-d38f69c9d02b";
+const FIRESTORE_DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "(default)";
 const db = (0, firestore_1.getFirestore)(app, FIRESTORE_DATABASE_ID);
 /**
  * FR-05 & NFR-01: Đặt giữ chỗ 24-48h & Tạo lịch hẹn nguyên tử chống Race Condition

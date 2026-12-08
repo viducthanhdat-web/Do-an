@@ -67,7 +67,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       try {
         recaptchaVerifierRef.current.clear();
       } catch {
-        // Container DOM node may already have been unmounted
+
       }
       recaptchaVerifierRef.current = null;
     }
@@ -170,9 +170,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setLoading(false);
         }
       );
-
-      // Quét dọn các phiên Hold quá hạn 24-48h (bổ trợ NFR-03)
-      releaseExpiredHoldsIfAny().catch(() => {});
+      releaseExpiredHoldsIfAny().catch(() => { });
     });
 
     return () => {

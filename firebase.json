@@ -1,6 +1,6 @@
 {
   "firestore": {
-    "database": "ai-studio-planit-c53a22dd-bec2-45c8-8ceb-d38f69c9d02b",
+    "database": "(default)",
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },

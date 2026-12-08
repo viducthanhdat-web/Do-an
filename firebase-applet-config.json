@@ -1,12 +1,13 @@
 {
-  "projectId": "automated-ceiling-lw2pc",
-  "appId": "1:403197055835:web:0f7dfb9476ac0ddc7c007e",
-  "apiKey": "AIzaSyBwpd1PwiaWFTJSc7BESx5zXScYBWygVQw",
-  "authDomain": "automated-ceiling-lw2pc.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-planit-c53a22dd-bec2-45c8-8ceb-d38f69c9d02b",
-  "storageBucket": "automated-ceiling-lw2pc.firebasestorage.app",
-  "messagingSenderId": "403197055835",
-  "measurementId": "",
-  "oAuthClientId": "403197055835-i25fda94f370ahadtefn91j6l0avp69a.apps.googleusercontent.com",
+  "projectId": "santraodoi",
+  "appId": "1:85108669830:web:89793c2b0fe7b699f94007",
+  "apiKey": "AIzaSyDxWlx-xM6nm8GoW7EZsG5u9rUOL6mS610",
+  "authDomain": "santraodoi.firebaseapp.com",
+  "databaseURL": "https://santraodoi-default-rtdb.firebaseio.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "santraodoi.firebasestorage.app",
+  "messagingSenderId": "85108669830",
+  "measurementId": "G-S44E4M1KQX",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

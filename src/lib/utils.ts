@@ -31,10 +31,6 @@ export interface FirestoreErrorInfo {
     }[];
   };
 }
-
-/**
- * Chuẩn hóa chuỗi tiếng Việt (bao gồm đ/Đ) thành URL/document slug an toàn.
- */
 export function toSlugVi(input: string): string {
   return input
     .replace(/đ/g, 'd')
@@ -46,9 +42,6 @@ export function toSlugVi(input: string): string {
     .replace(/(^-|-$)/g, '');
 }
 
-/**
- * Ghi log có cấu trúc cho lỗi Firestore mà không làm crash luồng UI/onSnapshot.
- */
 export function logFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -75,9 +68,6 @@ export function logFirestoreError(
   return errInfo;
 }
 
-/**
- * Ánh xạ mã lỗi Firebase Auth / Firestore / Storage sang thông báo tiếng Việt thân thiện.
- */
 export function formatUserError(
   error: unknown,
   fallback: string = 'Đã xảy ra lỗi. Vui lòng thử lại.'
@@ -90,8 +80,8 @@ export function formatUserError(
     error instanceof Error
       ? error.message
       : typeof error === 'string'
-      ? error
-      : '';
+        ? error
+        : '';
 
   if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
     return 'Email hoặc mật khẩu không chính xác.';

@@ -4,11 +4,11 @@ import { setGlobalOptions } from "firebase-functions/v2";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 
-setGlobalOptions({ region: "asia-southeast1", maxInstances: 10 });
+setGlobalOptions({ region: "asia-east1", maxInstances: 10 });
 
 const app = initializeApp();
 const FIRESTORE_DATABASE_ID =
-  process.env.FIRESTORE_DATABASE_ID || "ai-studio-planit-c53a22dd-bec2-45c8-8ceb-d38f69c9d02b";
+  process.env.FIRESTORE_DATABASE_ID || "(default)";
 const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 
 interface CreateHoldOrderData {

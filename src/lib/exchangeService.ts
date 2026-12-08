@@ -39,9 +39,6 @@ const LOCK_DURATION_MS = 7 * 24 * 3600 * 1000;
 const EXPIRED_HOLD_SKEW_MARGIN_MS = 60 * 1000;
 let isReleasingExpiredHolds = false;
 
-/**
- * FR-05.2: Kiểm tra thời gian hẹn gặp phải nằm trong khung giữ chỗ 24h hoặc 48h đã chọn
- */
 export function validateHoldWindow(
   holdDurationHours: number,
   proposedTime: Date,
@@ -64,9 +61,6 @@ export function validateHoldWindow(
   }
 }
 
-/**
- * Hàm dùng chung cập nhật Điểm tín nhiệm + khóa giữ chỗ (nếu < 50đ) + ghi sổ cái bất biến trust_history
- */
 function applyTrustScoreDeltaInTx(params: {
   tx: Transaction;
   userRef: DocumentReference;
@@ -86,8 +80,8 @@ function applyTrustScoreDeltaInTx(params: {
     newBalance < 50
       ? Timestamp.fromDate(new Date(Date.now() + LOCK_DURATION_MS))
       : delta > 0
-      ? null
-      : userData.hold_locked_until ?? null;
+        ? null
+        : userData.hold_locked_until ?? null;
 
   tx.update(userRef, {
     current_trust_score: newBalance,
@@ -109,10 +103,6 @@ function applyTrustScoreDeltaInTx(params: {
   });
 }
 
-/**
- * FR-05 & NFR-01: Đặt giữ chỗ 24-48h & tạo lịch hẹn bằng Firestore runTransaction
- * Đảm bảo tính nguyên tử (ACID) chống Race Condition khi nhiều sinh viên bấm giữ cùng 1 giây.
- */
 export async function createHoldWithTransaction(
   input: CreateHoldInput
 ): Promise<{ holdId: string; expiresAt: Date }> {
@@ -228,9 +218,6 @@ export async function createHoldWithTransaction(
   });
 }
 
-/**
- * FR-05.3: Người đăng (Seller) chốt xác nhận lịch hẹn gặp mặt
- */
 export async function confirmHoldMeetupWithTransaction(
   hold: HoldDoc,
   actorUid: string
@@ -276,9 +263,6 @@ export async function confirmHoldMeetupWithTransaction(
   });
 }
 
-/**
- * FR-05.3: Hai bên đề xuất dời giờ hoặc đổi điểm hẹn trong khuôn viên trường (vẫn trong hạn giữ chỗ)
- */
 export async function rescheduleHoldMeetupWithTransaction(params: {
   hold: HoldDoc;
   actorUid: string;
@@ -353,9 +337,6 @@ export async function rescheduleHoldMeetupWithTransaction(params: {
   });
 }
 
-/**
- * FR-06.1: Người nhận (Requester) báo đã nhận được vật phẩm tại điểm hẹn (chờ Seller xác nhận hoàn tất)
- */
 export async function confirmBuyerReceivedWithTransaction(
   hold: HoldDoc,
   actorUid: string
@@ -390,9 +371,6 @@ export async function confirmBuyerReceivedWithTransaction(
   });
 }
 
-/**
- * FR-06 & FR-07: Seller xác nhận giao đồ hoàn tất nguyên tử (+5 Điểm tín nhiệm, tạo Transaction & StatusLog)
- */
 export async function completeHoldWithTransaction(
   hold: HoldDoc,
   actorUid: string,
@@ -487,10 +465,6 @@ export async function completeHoldWithTransaction(
     }
   });
 }
-
-/**
- * FR-06 & FR-07: Hủy giữ chỗ (Trả sách về 'available', hủy Meetup; nếu người nhận tự hủy thì trừ -10 điểm uy tín)
- */
 export async function cancelHoldWithTransaction(
   hold: HoldDoc,
   actorUid: string,
@@ -558,15 +532,12 @@ export async function cancelHoldWithTransaction(
   });
 }
 
-/**
- * NFR-03: Bổ trợ cho Cloud Scheduler - tự động giải phóng các phiên Hold đã quá hạn 24-48h
- */
 export async function releaseExpiredHoldsIfAny(): Promise<number> {
   if (isReleasingExpiredHolds) return 0;
   isReleasingExpiredHolds = true;
 
   try {
-    // Dùng biên độ an toàn 60s để tránh lệch đồng hồ Client so với request.time trên Server
+
     const safeCutoff = Timestamp.fromMillis(Date.now() - EXPIRED_HOLD_SKEW_MARGIN_MS);
     const q = query(
       collection(db, 'holds'),
@@ -637,7 +608,7 @@ export async function releaseExpiredHoldsIfAny(): Promise<number> {
         });
         releasedCount++;
       } catch {
-        // Bỏ qua nếu một phiên khác vừa giải phóng xong
+
       }
     }
     return releasedCount;
@@ -646,9 +617,6 @@ export async function releaseExpiredHoldsIfAny(): Promise<number> {
   }
 }
 
-/**
- * FR-03: Admin duyệt / từ chối / ẩn bài đăng & ghi vết vào Subcollection moderation_logs
- */
 export async function moderateItemWithBatch(
   itemId: string,
   adminUid: string,
@@ -691,9 +659,6 @@ export async function moderateItemWithBatch(
   await batch.commit();
 }
 
-/**
- * FR-03 & FR-07: Admin tạm khóa / mở khóa tài khoản sinh viên vi phạm
- */
 export async function setUserAccountStatusByAdmin(
   targetUid: string,
   status: 'active' | 'suspended' | 'banned'
@@ -704,9 +669,6 @@ export async function setUserAccountStatusByAdmin(
   });
 }
 
-/**
- * FR-03.3: Admin bật/tắt trạng thái hoạt động của Danh mục / Môn học / Điểm hẹn
- */
 export async function toggleCatalogActiveByAdmin(
   collectionName: 'categories' | 'subjects' | 'meetup_locations',
   docId: string,
@@ -717,9 +679,6 @@ export async function toggleCatalogActiveByAdmin(
   });
 }
 
-/**
- * FR-07: Admin xử lý No-show (-30 điểm) hoặc điều chỉnh Điểm tín nhiệm kèm ghi sổ cái trust_history
- */
 export async function adjustTrustScoreByAdmin(
   targetUid: string,
   delta: number,
@@ -746,9 +705,6 @@ export async function adjustTrustScoreByAdmin(
   });
 }
 
-/**
- * FR-03.3: Khởi tạo nhanh dữ liệu Danh mục, Môn học & Điểm hẹn mẫu cho Admin
- */
 export async function seedDefaultMasterData(): Promise<void> {
   const batch = writeBatch(db);
   for (const c of DEFAULT_CATEGORIES) {
