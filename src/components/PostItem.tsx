@@ -92,18 +92,24 @@ async function compressImageToDataUrl(
   }
 }
 
+let isStorageUnavailableInSession = false;
+
 async function uploadImageWithFallback(
   file: File,
   uid: string,
   index: number,
   maxFallbackChars: number
 ): Promise<string> {
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storageRef = ref(storage, `items/${uid}_${Date.now()}_${index}_${safeName}`);
+  if (isStorageUnavailableInSession) {
+    return await compressImageToDataUrl(file, maxFallbackChars);
+  }
 
   try {
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storageRef = ref(storage, `items/${uid}_${Date.now()}_${index}_${safeName}`);
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const uploadTask = uploadBytes(storageRef, file).then((snapshot) => getDownloadURL(snapshot.ref));
+    uploadTask.catch(() => {});
     const timeoutTask = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(() => reject(new Error('storage/timeout')), STORAGE_UPLOAD_TIMEOUT_MS);
     });
@@ -114,6 +120,7 @@ async function uploadImageWithFallback(
       if (timeoutId) clearTimeout(timeoutId);
     }
   } catch (err) {
+    isStorageUnavailableInSession = true;
     console.warn('Firebase Storage unavailable, using compressed Data URL fallback:', err);
     return await compressImageToDataUrl(file, maxFallbackChars);
   }
