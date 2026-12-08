@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { addDoc, collection, doc, getDocs, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { db, storage } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
 import { formatUserError, logFirestoreError, OperationType } from '../lib/utils';
 import {
@@ -31,7 +30,6 @@ import {
 
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 10;
-const STORAGE_UPLOAD_TIMEOUT_MS = 5000;
 const MAX_FALLBACK_IMAGE_CHARS = 150_000;
 const MAX_TOTAL_FALLBACK_CHARS = 700_000;
 
@@ -92,41 +90,7 @@ async function compressImageToDataUrl(
   }
 }
 
-let isStorageUnavailableInSession = false;
-
-async function uploadImageWithFallback(
-  file: File,
-  uid: string,
-  index: number,
-  maxFallbackChars: number
-): Promise<string> {
-  if (isStorageUnavailableInSession) {
-    return await compressImageToDataUrl(file, maxFallbackChars);
-  }
-
-  try {
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storageRef = ref(storage, `items/${uid}_${Date.now()}_${index}_${safeName}`);
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const uploadTask = uploadBytes(storageRef, file).then((snapshot) => getDownloadURL(snapshot.ref));
-    uploadTask.catch(() => {});
-    const timeoutTask = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => reject(new Error('storage/timeout')), STORAGE_UPLOAD_TIMEOUT_MS);
-    });
-
-    try {
-      return await Promise.race([uploadTask, timeoutTask]);
-    } finally {
-      if (timeoutId) clearTimeout(timeoutId);
-    }
-  } catch (err) {
-    isStorageUnavailableInSession = true;
-    console.warn('Firebase Storage unavailable, using compressed Data URL fallback:', err);
-    return await compressImageToDataUrl(file, maxFallbackChars);
-  }
-}
-
-async function resolveItemImageUrls(images: ImageEntry[], uid: string): Promise<string[]> {
+async function resolveItemImageUrls(images: ImageEntry[]): Promise<string[]> {
   const newFileCount = images.filter((img) => Boolean(img.file)).length;
   const perImageBudget = Math.min(
     MAX_FALLBACK_IMAGE_CHARS,
@@ -134,10 +98,9 @@ async function resolveItemImageUrls(images: ImageEntry[], uid: string): Promise<
   );
 
   const nextUrls: string[] = [];
-  for (let i = 0; i < images.length; i++) {
-    const image = images[i];
+  for (const image of images) {
     if (image.file) {
-      nextUrls.push(await uploadImageWithFallback(image.file, uid, i, perImageBudget));
+      nextUrls.push(await compressImageToDataUrl(image.file, perImageBudget));
     } else {
       nextUrls.push(image.url);
     }
@@ -373,7 +336,7 @@ export const PostItem: React.FC<{
       // 2. Đang chỉnh sửa bài chờ duyệt
       // Cho phép sửa nội dung nhưng giữ nguyên trạng thái kiểm duyệt.
       else if (editingItem && isPendingEdit && !isAdmin) {
-        const nextImageUrls = await resolveItemImageUrls(images, user.uid);
+        const nextImageUrls = await resolveItemImageUrls(images);
 
         await updateDoc(doc(db, 'items', editingItem.id), {
           category_id: formData.category_id,
@@ -415,7 +378,7 @@ export const PostItem: React.FC<{
       }
       // 3. Tạo bài đăng mới hoặc thao tác của Admin
       else {
-        const nextImageUrls = await resolveItemImageUrls(images, user.uid);
+        const nextImageUrls = await resolveItemImageUrls(images);
 
 
         const finalPrice =
