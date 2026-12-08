@@ -97,11 +97,6 @@ interface SimTx {
   recordTrustLog: (uid: string, data: Record<string, any>, logId?: string) => void;
 }
 
-/**
- * Mô phỏng cơ chế Optimistic Concurrency Control (OCC) của Firestore runTransaction:
- * Mọi lệnh đọc đều ghi nhận version; nếu có transaction khác commit trước khi commit
- * làm thay đổi version tài liệu đã đọc, transaction tự động retry và đọc lại dữ liệu mới.
- */
 async function runSimulatedTransaction<T>(
   store: SimStore,
   fn: (tx: SimTx) => Promise<T>,
@@ -113,7 +108,7 @@ async function runSimulatedTransaction<T>(
 
     const tx: SimTx = {
       async get(col, id) {
-        // Nhường microtask để các request đồng thời đọc cùng trạng thái ban đầu tại t0
+
         await Promise.resolve();
         const key = `${col}/${id}`;
         const entry = store[col].get(id);

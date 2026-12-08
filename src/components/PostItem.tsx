@@ -31,12 +31,112 @@ import {
 
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 10;
+const STORAGE_UPLOAD_TIMEOUT_MS = 5000;
+const MAX_FALLBACK_IMAGE_CHARS = 150_000;
+const MAX_TOTAL_FALLBACK_CHARS = 700_000;
 
 type ImageEntry = {
   id: string;
   url: string;
   file?: File;
 };
+
+/**
+ * Nén ảnh xuống dạng Data URL JPEG (< maxChars) bằng Canvas để dự phòng khi Storage chưa bật.
+ */
+async function compressImageToDataUrl(
+  file: File,
+  maxChars: number = MAX_FALLBACK_IMAGE_CHARS
+): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const imageEl = new Image();
+      imageEl.onload = () => resolve(imageEl);
+      imageEl.onerror = () => reject(new Error('Không thể đọc tệp hình ảnh để nén.'));
+      imageEl.src = objectUrl;
+    });
+
+    const maxDimensions = [1024, 768, 512, 384];
+    const qualities = [0.82, 0.7, 0.56, 0.42, 0.3];
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Trình duyệt không hỗ trợ xử lý ảnh Canvas.');
+    }
+
+    let bestDataUrl = '';
+    for (const maxDim of maxDimensions) {
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+      const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+      canvas.width = width;
+      canvas.height = height;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+
+      for (const quality of qualities) {
+        bestDataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (bestDataUrl.length <= maxChars) {
+          return bestDataUrl;
+        }
+      }
+    }
+
+    if (bestDataUrl.length <= 195_000) {
+      return bestDataUrl;
+    }
+    throw new Error('Ảnh quá lớn để lưu dự phòng. Vui lòng chọn ảnh có dung lượng nhỏ hơn hoặc ít ảnh hơn.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function uploadImageWithFallback(
+  file: File,
+  uid: string,
+  index: number,
+  maxFallbackChars: number
+): Promise<string> {
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storageRef = ref(storage, `items/${uid}_${Date.now()}_${index}_${safeName}`);
+
+  try {
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const uploadTask = uploadBytes(storageRef, file).then((snapshot) => getDownloadURL(snapshot.ref));
+    const timeoutTask = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('storage/timeout')), STORAGE_UPLOAD_TIMEOUT_MS);
+    });
+
+    try {
+      return await Promise.race([uploadTask, timeoutTask]);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  } catch (err) {
+    console.warn('Firebase Storage unavailable, using compressed Data URL fallback:', err);
+    return await compressImageToDataUrl(file, maxFallbackChars);
+  }
+}
+
+async function resolveItemImageUrls(images: ImageEntry[], uid: string): Promise<string[]> {
+  const newFileCount = images.filter((img) => Boolean(img.file)).length;
+  const perImageBudget = Math.min(
+    MAX_FALLBACK_IMAGE_CHARS,
+    Math.floor(MAX_TOTAL_FALLBACK_CHARS / Math.max(1, newFileCount))
+  );
+
+  const nextUrls: string[] = [];
+  for (let i = 0; i < images.length; i++) {
+    const image = images[i];
+    if (image.file) {
+      nextUrls.push(await uploadImageWithFallback(image.file, uid, i, perImageBudget));
+    } else {
+      nextUrls.push(image.url);
+    }
+  }
+  return nextUrls;
+}
 
 export const PostItem: React.FC<{
   onCancel: () => void;
@@ -266,23 +366,7 @@ export const PostItem: React.FC<{
       // 2. Đang chỉnh sửa bài chờ duyệt
       // Cho phép sửa nội dung nhưng giữ nguyên trạng thái kiểm duyệt.
       else if (editingItem && isPendingEdit && !isAdmin) {
-        const nextImageUrls: string[] = [];
-
-        for (const image of images) {
-          if (image.file) {
-            const storageRef = ref(
-              storage,
-              `items/${user.uid}_${Date.now()}_${image.file.name}`
-            );
-
-            const snapshot = await uploadBytes(storageRef, image.file);
-            const uploadedUrl = await getDownloadURL(snapshot.ref);
-
-            nextImageUrls.push(uploadedUrl);
-          } else {
-            nextImageUrls.push(image.url);
-          }
-        }
+        const nextImageUrls = await resolveItemImageUrls(images, user.uid);
 
         await updateDoc(doc(db, 'items', editingItem.id), {
           category_id: formData.category_id,
@@ -324,23 +408,7 @@ export const PostItem: React.FC<{
       }
       // 3. Tạo bài đăng mới hoặc thao tác của Admin
       else {
-        const nextImageUrls: string[] = [];
-
-        for (const image of images) {
-          if (image.file) {
-            const storageRef = ref(
-              storage,
-              `items/${user.uid}_${Date.now()}_${image.file.name}`
-            );
-
-            const snapshot = await uploadBytes(storageRef, image.file);
-            const uploadedUrl = await getDownloadURL(snapshot.ref);
-
-            nextImageUrls.push(uploadedUrl);
-          } else {
-            nextImageUrls.push(image.url);
-          }
-        }
+        const nextImageUrls = await resolveItemImageUrls(images, user.uid);
 
 
         const finalPrice =
