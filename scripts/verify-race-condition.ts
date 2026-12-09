@@ -6,6 +6,7 @@ import {
   hasActiveManagerAccess,
   hasStaffAccess,
   isRootBootstrapAdminEmail,
+  normalizePhoneNumber,
   UserRole,
   UserStatus,
 } from '../src/types/schema';
@@ -693,7 +694,13 @@ async function main() {
   assert.equal(hasStaffAccess(candidate), false);
   console.log('[PASS] Scenario 8: Admin Appoints/Revokes Manager, Root Admin Protection & Active-Status Invariants');
 
-  console.log('\nALL 8 SCENARIOS PASSED.');
+  // Scenario 9: Normalize phone numbers consistently for account creation and blacklisting
+  assert.equal(normalizePhoneNumber('0901 234 567'), '+84901234567');
+  assert.equal(normalizePhoneNumber('+84901234567'), '+84901234567');
+  assert.throws(() => normalizePhoneNumber('not-a-phone'), /Số điện thoại/);
+  console.log('[PASS] Scenario 9: Phone Number Normalization and Validation');
+
+  console.log('\nALL 9 SCENARIOS PASSED.');
 }
 
 main().catch((err) => {

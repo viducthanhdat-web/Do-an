@@ -1,15 +1,239 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.scheduledHoldAutoRelease = exports.createHoldOrder = void 0;
+exports.scheduledHoldAutoRelease = exports.createHoldOrder = exports.deleteManagedAccount = exports.setContactBlacklist = exports.createManagedAccount = void 0;
 const app_1 = require("firebase-admin/app");
+const auth_1 = require("firebase-admin/auth");
 const firestore_1 = require("firebase-admin/firestore");
 const v2_1 = require("firebase-functions/v2");
 const https_1 = require("firebase-functions/v2/https");
 const scheduler_1 = require("firebase-functions/v2/scheduler");
 (0, v2_1.setGlobalOptions)({ region: "asia-east1", maxInstances: 10 });
 const app = (0, app_1.initializeApp)();
+const adminAuth = (0, auth_1.getAuth)(app);
 const FIRESTORE_DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "(default)";
 const db = (0, firestore_1.getFirestore)(app, FIRESTORE_DATABASE_ID);
+async function requireActiveAdmin(request) {
+    const auth = request.auth;
+    const uid = auth?.uid;
+    if (!uid || !auth) {
+        throw new https_1.HttpsError("unauthenticated", "Vui lòng đăng nhập bằng tài khoản Admin.");
+    }
+    const email = typeof auth.token.email === "string" ? auth.token.email : "";
+    const adminDoc = await db.collection("users").doc(uid).get();
+    const isBootstrapAdmin = email.trim().toLowerCase() === "viducthanhdat3@gmail.com" &&
+        auth.token.email_verified === true;
+    if (!isBootstrapAdmin &&
+        (!adminDoc.exists ||
+            adminDoc.get("role") !== "admin" ||
+            adminDoc.get("status") !== "active")) {
+        throw new https_1.HttpsError("permission-denied", "Chỉ Admin đang hoạt động mới được quản lý tài khoản.");
+    }
+    return uid;
+}
+function normalizeEmail(value) {
+    return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+function normalizePhone(value) {
+    const phone = typeof value === "string" ? value.trim() : "";
+    if (!/^\+?[\d\s()-]+$/.test(phone))
+        return "";
+    const digits = phone.replace(/[^\d]/g, "");
+    if (phone.startsWith("+"))
+        return `+${digits}`;
+    if (digits.startsWith("0"))
+        return `+84${digits.slice(1)}`;
+    if (digits.startsWith("84"))
+        return `+${digits}`;
+    return "";
+}
+function isEmail(value) {
+    return /^[^\s@/]+@[^\s@/]+\.[^\s@/.]+$/.test(value) && value.length <= 254;
+}
+function isE164Phone(value) {
+    return /^\+[1-9]\d{7,14}$/.test(value);
+}
+async function isBlacklisted(kind, value) {
+    const snapshot = await db.collection("blacklisted_contacts").doc(`${kind}_${value}`).get();
+    return snapshot.exists;
+}
+exports.createManagedAccount = (0, https_1.onCall)(async (request) => {
+    await requireActiveAdmin(request);
+    const payload = request.data && typeof request.data === "object" ? request.data : {};
+    const email = normalizeEmail(payload.email);
+    const phone = normalizePhone(payload.phoneNumber);
+    const fullName = typeof payload.fullName === "string" ? payload.fullName.trim() : "";
+    const password = typeof payload.password === "string" ? payload.password : "";
+    const role = payload.role;
+    if (!isEmail(email) || password.length < 6 || password.length > 128) {
+        throw new https_1.HttpsError("invalid-argument", "Email hoặc mật khẩu không hợp lệ (mật khẩu tối thiểu 6 ký tự).");
+    }
+    if (!isE164Phone(phone) || !fullName || fullName.length > 100) {
+        throw new https_1.HttpsError("invalid-argument", "Họ tên hoặc số điện thoại không hợp lệ. Số điện thoại cần theo định dạng +84...");
+    }
+    if (!["student", "manager", "admin"].includes(role)) {
+        throw new https_1.HttpsError("invalid-argument", "Vai trò tài khoản không hợp lệ.");
+    }
+    const [blockedEmail, blockedPhone] = await Promise.all([
+        isBlacklisted("email", email),
+        isBlacklisted("phone", phone),
+    ]);
+    if (blockedEmail || blockedPhone) {
+        throw new https_1.HttpsError("failed-precondition", "Email hoặc số điện thoại này đang nằm trong danh sách đen.");
+    }
+    let createdUser;
+    try {
+        createdUser = await adminAuth.createUser({
+            email,
+            password,
+            phoneNumber: phone,
+            displayName: fullName,
+        });
+    }
+    catch (error) {
+        const authError = error;
+        if (authError.code === "auth/email-already-exists" || authError.code === "auth/phone-number-already-exists") {
+            throw new https_1.HttpsError("already-exists", "Email hoặc số điện thoại đã được sử dụng.");
+        }
+        console.error("Failed to create managed Firebase Auth account.", error);
+        throw new https_1.HttpsError("internal", "Không thể tạo tài khoản xác thực.");
+    }
+    const now = firestore_1.Timestamp.now();
+    const userRef = db.collection("users").doc(createdUser.uid);
+    try {
+        await userRef.create({
+            uid: createdUser.uid,
+            student_id_code: email.split("@")[0].replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 12) || "SV00000",
+            email,
+            full_name: fullName,
+            phone_number: phone,
+            avatar_url: "",
+            role,
+            can_manage_support_chats: false,
+            current_trust_score: 100,
+            status: "active",
+            hold_locked_until: null,
+            last_trust_ref_id: null,
+            created_at: now,
+            updated_at: now,
+        });
+    }
+    catch (error) {
+        await adminAuth.deleteUser(createdUser.uid);
+        console.error("Failed to create managed Firestore user profile.", error);
+        throw new https_1.HttpsError("internal", "Không thể tạo hồ sơ tài khoản.");
+    }
+    return { uid: createdUser.uid };
+});
+exports.setContactBlacklist = (0, https_1.onCall)(async (request) => {
+    const adminUid = await requireActiveAdmin(request);
+    const payload = request.data && typeof request.data === "object" ? request.data : {};
+    const kind = payload.kind;
+    const rawValue = typeof payload.value === "string" ? payload.value.trim() : "";
+    const value = kind === "email" ? normalizeEmail(payload.value) : normalizePhone(payload.value);
+    const reason = typeof payload.reason === "string" ? payload.reason.trim().slice(0, 300) : "";
+    if ((kind !== "email" && kind !== "phone") || (kind === "email" ? !isEmail(value) : !isE164Phone(value))) {
+        throw new https_1.HttpsError("invalid-argument", "Email hoặc số điện thoại không hợp lệ.");
+    }
+    let authUser = null;
+    try {
+        authUser = kind === "email"
+            ? await adminAuth.getUserByEmail(value)
+            : await adminAuth.getUserByPhoneNumber(value);
+    }
+    catch (error) {
+        if (error.code !== "auth/user-not-found")
+            throw error;
+    }
+    const contactValues = kind === "phone"
+        ? [...new Set([value, rawValue.replace(/[ ()-]/g, "")])]
+        : [value];
+    const matchedUsers = await Promise.all(contactValues.map((contact) => db.collection("users").where(kind === "email" ? "email" : "phone_number", "==", contact).get()));
+    const targetDocs = new Map();
+    for (const result of matchedUsers) {
+        for (const target of result.docs)
+            targetDocs.set(target.id, target);
+    }
+    if (authUser) {
+        const authProfile = await db.collection("users").doc(authUser.uid).get();
+        if (authProfile.exists) {
+            if (normalizeEmail(authProfile.get("email")) === "viducthanhdat3@gmail.com") {
+                throw new https_1.HttpsError("failed-precondition", "Không thể đưa tài khoản Admin gốc vào danh sách đen.");
+            }
+            targetDocs.set(authProfile.id, authProfile);
+        }
+    }
+    for (const target of targetDocs.values()) {
+        if (normalizeEmail(target.get("email")) === "viducthanhdat3@gmail.com") {
+            throw new https_1.HttpsError("failed-precondition", "Không thể đưa tài khoản Admin gốc vào danh sách đen.");
+        }
+    }
+    const now = firestore_1.Timestamp.now();
+    const batch = db.batch();
+    for (const contact of contactValues) {
+        batch.set(db.collection("blacklisted_contacts").doc(`${kind}_${contact}`), {
+            kind,
+            value: contact,
+            reason,
+            created_by: adminUid,
+            created_at: now,
+        });
+    }
+    for (const target of targetDocs.values()) {
+        batch.set(target.ref, {
+            status: "banned",
+            is_blacklisted: true,
+            can_manage_support_chats: false,
+            updated_at: now,
+        }, { merge: true });
+    }
+    await batch.commit();
+    for (const target of targetDocs.values()) {
+        try {
+            await adminAuth.updateUser(target.id, { disabled: true });
+        }
+        catch (error) {
+            if (error.code !== "auth/user-not-found")
+                throw error;
+        }
+    }
+    return { success: true };
+});
+exports.deleteManagedAccount = (0, https_1.onCall)(async (request) => {
+    const adminUid = await requireActiveAdmin(request);
+    const uid = typeof request.data?.uid === "string" ? request.data.uid.trim() : "";
+    if (!uid || uid.length > 128) {
+        throw new https_1.HttpsError("invalid-argument", "Mã tài khoản không hợp lệ.");
+    }
+    if (uid === adminUid) {
+        throw new https_1.HttpsError("failed-precondition", "Bạn không thể xóa tài khoản Admin đang đăng nhập.");
+    }
+    const userRef = db.collection("users").doc(uid);
+    const userSnap = await userRef.get();
+    if (!userSnap.exists) {
+        throw new https_1.HttpsError("not-found", "Không tìm thấy tài khoản.");
+    }
+    if (normalizeEmail(userSnap.get("email")) === "viducthanhdat3@gmail.com") {
+        throw new https_1.HttpsError("failed-precondition", "Không thể xóa tài khoản Admin gốc.");
+    }
+    const now = firestore_1.Timestamp.now();
+    await userRef.update({
+        account_deleted: true,
+        status: "banned",
+        role: "student",
+        can_manage_support_chats: false,
+        full_name: "Tài khoản đã xóa",
+        email: `deleted-${uid}@deleted.invalid`,
+        phone_number: "",
+        avatar_url: "",
+        updated_at: now,
+    });
+    await adminAuth.deleteUser(uid).catch((error) => {
+        if (error.code !== "auth/user-not-found")
+            throw error;
+    });
+    await db.recursiveDelete(db.collection("support_chats").doc(uid));
+    return { success: true };
+});
 /**
  * FR-05 & NFR-01: Đặt giữ chỗ 24-48h & Tạo lịch hẹn nguyên tử chống Race Condition
  */

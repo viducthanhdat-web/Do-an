@@ -14,6 +14,7 @@ import { AnimatePresence } from 'motion/react';
 function AppContent() {
   const [activeTab, setActiveTab] = useState('marketplace');
   const [selectedItem, setSelectedItem] = useState<ItemDoc | null>(null);
+  const [selectedHoldChatId, setSelectedHoldChatId] = useState<string | null>(null);
   const [editingItem, setEditingItem] = useState<ItemDoc | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const { profile, loading } = useAuth();
@@ -66,9 +67,22 @@ function AppContent() {
           />
         )}
         {activeTab === 'messages' && (
-          <Messages key="messages" onLoginRequest={() => setLoginOpen(true)} />
+          <Messages
+            key="messages"
+            onLoginRequest={() => setLoginOpen(true)}
+            selectedHoldChatId={selectedHoldChatId}
+            onHoldChatSelect={setSelectedHoldChatId}
+          />
         )}
-        {activeTab === 'my-holds' && <MyHolds key="my-holds" />}
+        {activeTab === 'my-holds' && (
+          <MyHolds
+            key="my-holds"
+            onOpenChat={(holdId) => {
+              setSelectedHoldChatId(holdId);
+              handleSetActiveTab('messages');
+            }}
+          />
+        )}
         {activeTab === 'my-items' && (
           <MyItems
             key="my-items"

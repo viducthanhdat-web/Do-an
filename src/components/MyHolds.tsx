@@ -33,10 +33,13 @@ import {
   Check,
   AlertCircle,
   X,
+  MessageCircle,
 } from 'lucide-react';
 import { format, formatDistanceToNow } from 'date-fns';
 import { vi } from 'date-fns/locale';
 import { motion } from 'motion/react';
+import { Pagination } from './Pagination';
+import { usePagination } from '../lib/usePagination';
 
 function formatDatetimeLocal(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -56,7 +59,7 @@ function getMeetupStatusLabel(status?: MeetupStatus): { text: string; className:
   }
 }
 
-export const MyHolds: React.FC = () => {
+export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ onOpenChat }) => {
   const { user } = useAuth();
   const [reqHolds, setReqHolds] = useState<HoldDoc[]>([]);
   const [sellerHolds, setSellerHolds] = useState<HoldDoc[]>([]);
@@ -142,6 +145,8 @@ export const MyHolds: React.FC = () => {
 
   const activeHolds = allHolds.filter((h) => h.hold_status === 'active');
   const pastHolds = allHolds.filter((h) => h.hold_status !== 'active');
+  const activePagination = usePagination(activeHolds);
+  const pastPagination = usePagination(pastHolds);
 
   const openRescheduleEditor = (hold: HoldDoc) => {
     if (editingHoldId === hold.id) {
@@ -295,7 +300,7 @@ export const MyHolds: React.FC = () => {
 
         {activeHolds.length > 0 ? (
           <div className="grid grid-cols-1 gap-4">
-            {activeHolds.map((hold) => {
+            {activePagination.pageItems.map((hold) => {
               const isBuyer = hold.requester_id === user.uid;
               const partnerName = isBuyer
                 ? hold.seller_summary?.full_name || 'Người đăng'
@@ -393,6 +398,14 @@ export const MyHolds: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap gap-2 w-full lg:w-auto lg:justify-end">
+                        <button
+                          type="button"
+                          onClick={() => onOpenChat(hold.id)}
+                          className="px-3.5 py-2.5 bg-blue-50 text-blue-700 border border-blue-100 rounded-xl text-xs font-bold hover:bg-blue-100 transition-all flex items-center justify-center gap-1.5"
+                        >
+                          <MessageCircle size={14} /> Nhắn tin
+                        </button>
+
                         <button
                           disabled={processingId === hold.id}
                           onClick={() => openRescheduleEditor(hold)}
@@ -562,6 +575,11 @@ export const MyHolds: React.FC = () => {
             <p className="text-slate-400 font-bold">Hiện không có phiên giữ chỗ nào đang chờ gặp mặt.</p>
           </div>
         )}
+        <Pagination
+          totalItems={activeHolds.length}
+          currentPage={activePagination.currentPage}
+          onPageChange={activePagination.setCurrentPage}
+        />
       </section>
 
       <section>
@@ -584,7 +602,7 @@ export const MyHolds: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {pastHolds.map((hold) => {
+                {pastPagination.pageItems.map((hold) => {
                   const isBuyer = hold.requester_id === user.uid;
                   const durationHours =
                     hold.hold_duration_hours ||
@@ -638,6 +656,13 @@ export const MyHolds: React.FC = () => {
           ) : (
             <div className="p-12 text-center text-slate-400 font-bold">Chưa có lịch sử giao dịch.</div>
           )}
+          <div className="px-6">
+            <Pagination
+              totalItems={pastHolds.length}
+              currentPage={pastPagination.currentPage}
+              onPageChange={pastPagination.setCurrentPage}
+            />
+          </div>
         </div>
       </section>
     </div>

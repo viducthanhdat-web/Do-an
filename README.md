@@ -42,6 +42,7 @@
 | **`FR-05`** | Giữ chỗ `24–48h` & Hẹn gặp | `Requester`, `Seller` | Khóa độc quyền vật phẩm trong `24h` hoặc `48h`, chọn điểm hẹn nội khu, giờ gặp (`proposed_time`) và ghi chú. |
 | **`FR-06`** | Vòng đời giao dịch | Sinh viên, Hệ thống | Xác nhận giao nhận hoàn tất, chủ động hủy hẹn, hoặc tự động thu hồi khóa giữ chỗ khi quá hạn (`Auto-Release`). |
 | **`FR-07`** | Điểm tín nhiệm | Hệ thống, `Admin` | Tự động cộng/trừ điểm theo cam kết lịch hẹn; khóa quyền đặt giữ chỗ nếu điểm `< 50`. |
+| **`FR-08`** | Tin nhắn giao dịch | Hai bên, `Admin` | Hai sinh viên trao đổi trong chat gắn với phiên giữ chỗ; chat xuất hiện trong Tin nhắn. Admin chỉ mở xem từ danh sách giao dịch khi cần; Manager không được xem. |
 
 ---
 
@@ -71,7 +72,7 @@ flowchart LR
     CF <--> DB
 ```
 
-### 4.2. Schema Cloud Firestore (`8 Root Collections + 3 Subcollections`)
+### 4.2. Schema Cloud Firestore (`8 Root Collections + 4 Subcollections`)
 
 | STT | Đường dẫn Collection / Subcollection | Thực thể & Trường khóa tiêu biểu |
 | :-: | :--- | :--- |
@@ -82,10 +83,11 @@ flowchart LR
 | 5 | `/meetup_locations/{locationId}` | Điểm hẹn an toàn nội khu (`location_name`, `campus`, `landmark_description`). |
 | 6 | `/items/{itemId}` | Bài đăng vật phẩm (`seller_id`, `item_type`, `price`, `item_status`, `active_hold_id`, `moderation_status`). |
 | 7 | `/items/{itemId}/moderation_logs/{modLogId}` | Nhật ký kiểm duyệt của Admin (`admin_id`, `action`, `reason`). |
-| 8 | `/holds/{holdId}` | Phiên giữ chỗ `24–48h` (`item_id`, `requester_id`, `hold_expires_at`, `hold_status`). |
-| 9 | `/meetups/{meetupId}` | Thỏa thuận lịch hẹn (`hold_id`, `location_name`, `proposed_time`, `status`). |
-| 10 | `/transactions/{txId}` | Biên bản giao dịch (`hold_id`, `final_amount`, `payment_method`, `current_status`). |
-| 11 | `/transactions/{txId}/status_logs/{logId}` | Nhật ký trạng thái giao dịch bất biến (`from_status`, `to_status`, `changed_by`). |
+| 8 | `/holds/{holdId}` | Phiên giữ chỗ `24–48h` và tóm tắt tin nhắn mới nhất (`item_id`, `requester_id`, `hold_expires_at`, `hold_status`). |
+| 9 | `/holds/{holdId}/messages/{messageId}` | Tin nhắn riêng của hai sinh viên trong phiên; Admin chỉ đọc khi mở giao dịch, Manager không có quyền. |
+| 10 | `/meetups/{meetupId}` | Thỏa thuận lịch hẹn (`hold_id`, `location_name`, `proposed_time`, `status`). |
+| 11 | `/transactions/{txId}` | Biên bản giao dịch (`hold_id`, `final_amount`, `payment_method`, `current_status`). |
+| 12 | `/transactions/{txId}/status_logs/{logId}` | Nhật ký trạng thái giao dịch bất biến (`from_status`, `to_status`, `changed_by`). |
 
 ---
 
@@ -173,6 +175,17 @@ npm run test:race
 npm run build
 ```
 
+#### Tài khoản kiểm thử Firebase
+
+Các tài khoản dưới đây nằm trong Firebase project `santraodoi` và dùng để kiểm tra luồng Sinh viên:
+
+| Tài khoản | Email | Mã sinh viên | Dữ liệu kiểm thử |
+| :--- | :--- | :--- | :--- |
+| Sinh viên chính | `uniexchange.student.test.20261209.180937@example.com` | `TEST-UE-20261209-1809` | 7 bài đăng và hội thoại Bot |
+| Sinh viên đối tác | `uniexchange.student.partner.20261209.1818@example.com` | `TEST-UE-SELLER-20261209` | 7 bài đăng đối tác |
+
+Mật khẩu không được lưu trong repository; sử dụng thông tin đăng nhập đã được chia sẻ riêng. Các bài đăng kiểm thử hiện cần Admin duyệt trước khi xuất hiện trên sàn.
+
 ### 7.3. Kiểm tra (Dry-Run) & Triển khai Backend lên Firebase / Google Cloud
 
 ```bash
@@ -192,6 +205,10 @@ firebase deploy --only firestore:rules,firestore:indexes,storage,functions
 ```
 
 > **💡 Quyền Quản trị viên (`Admin`):** Hệ thống nhận diện `Admin` qua Custom Claim `role == 'admin'`, trường `users/{uid}.role == 'admin'` trên Firestore, hoặc email quản trị khởi tạo `viducthanhdat3@gmail.com`.
+
+> **Phân quyền tài khoản:** Admin và Manager vào được Dashboard; Manager chỉ xem/chỉnh hồ sơ và trạng thái Sinh viên, không đổi role, xóa hay đưa liên hệ vào danh sách đen. Admin có thể tạo tài khoản (email, mật khẩu, số điện thoại, role), đổi role, khóa/xóa tài khoản và chặn email/số điện thoại. Tạo/xóa tài khoản và danh sách đen chạy qua Cloud Functions; xóa sẽ vô hiệu hóa thông tin đăng nhập, ẩn danh hồ sơ và xóa phòng chat hỗ trợ, nhưng giữ dữ liệu giao dịch phục vụ lịch sử hệ thống. Manager chỉ xử lý chat hỗ trợ khi Admin cấp quyền riêng; chat giao dịch chỉ hai sinh viên tham gia mới gửi được, còn Admin có thể mở đọc từ giao dịch khi cần.
+>
+> Sau khi thay đổi quyền, triển khai cả Functions và Firestore Rules: `firebase deploy --only functions,firestore:rules`.
 
 ---
 

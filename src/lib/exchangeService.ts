@@ -14,13 +14,15 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { httpsCallable } from 'firebase/functions';
+import { db, functions } from './firebase';
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_MEETUP_LOCATIONS,
   DEFAULT_SUBJECTS,
   HoldDoc,
   isRootBootstrapAdminEmail,
+  normalizePhoneNumber,
   toDateSafe,
   TrustEventType,
   UserProfile,
@@ -726,12 +728,88 @@ export async function setUserAccountStatusByAdmin(
       status,
       updated_at: serverTimestamp(),
     };
-    // Nếu khóa tài khoản đang giữ chức vụ Manager thì tự động thu hồi về Sinh viên để đảm bảo toàn vẹn
-    if (status !== 'active' && raw.role === 'manager') {
-      patch.role = 'student';
+    // Nếu khóa tài khoản đang giữ chức vụ Manager thì tự động thu hồi về Sinh viên & tắt quyền xem chat
+    if (status !== 'active') {
+      patch.can_manage_support_chats = false;
+      if (raw.role === 'manager') {
+        patch.role = 'student';
+      }
     }
     tx.update(targetRef, patch);
   });
+}
+
+export async function updateStudentAccountByManager(
+  targetUid: string,
+  profile: UserProfile,
+  fullName: string,
+  phoneNumber: string
+): Promise<void> {
+  if (profile.role !== 'manager' || profile.status !== 'active') {
+    throw new Error('Chỉ Manager đang hoạt động mới được quản lý tài khoản Sinh viên.');
+  }
+  const cleanName = fullName.trim();
+  const cleanPhone = normalizePhoneNumber(phoneNumber);
+  if (!cleanName || cleanName.length > 100 || cleanPhone.length > 30) {
+    throw new Error('Họ tên hoặc số điện thoại không hợp lệ.');
+  }
+
+  await updateDoc(doc(db, 'users', targetUid), {
+    full_name: cleanName,
+    phone_number: cleanPhone,
+    updated_at: serverTimestamp(),
+  });
+}
+
+export async function setStudentAccountStatusByManager(
+  targetUid: string,
+  status: 'active' | 'suspended',
+  profile: UserProfile
+): Promise<void> {
+  if (profile.role !== 'manager' || profile.status !== 'active') {
+    throw new Error('Chỉ Manager đang hoạt động mới được quản lý tài khoản Sinh viên.');
+  }
+  await updateDoc(doc(db, 'users', targetUid), {
+    status,
+    updated_at: serverTimestamp(),
+  });
+}
+
+export interface CreateManagedAccountInput {
+  email: string;
+  password: string;
+  fullName: string;
+  phoneNumber: string;
+  role: UserRole;
+}
+
+export async function createManagedAccount(input: CreateManagedAccountInput): Promise<string> {
+  const createAccount = httpsCallable<CreateManagedAccountInput, { uid: string }>(
+    functions,
+    'createManagedAccount'
+  );
+  const result = await createAccount(input);
+  return result.data.uid;
+}
+
+export async function setContactBlacklist(
+  kind: 'email' | 'phone',
+  value: string,
+  reason: string
+): Promise<void> {
+  const updateBlacklist = httpsCallable<
+    { kind: 'email' | 'phone'; value: string; reason: string },
+    { success: boolean }
+  >(functions, 'setContactBlacklist');
+  await updateBlacklist({ kind, value, reason });
+}
+
+export async function deleteManagedAccount(uid: string): Promise<void> {
+  const deleteAccount = httpsCallable<{ uid: string }, { success: boolean }>(
+    functions,
+    'deleteManagedAccount'
+  );
+  await deleteAccount({ uid });
 }
 
 export async function setUserRoleByAdmin(
@@ -766,6 +844,71 @@ export async function setUserRoleByAdmin(
     const nowServer = serverTimestamp();
     const repairPatch: Record<string, unknown> = {
       role,
+      can_manage_support_chats: false,
+      updated_at: nowServer,
+    };
+
+    if (typeof raw.student_id_code !== 'string') {
+      repairPatch.student_id_code =
+        targetEmail.split('@')[0]?.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12) || 'SV00000';
+    }
+    if (typeof raw.full_name !== 'string' || !raw.full_name.trim()) {
+      repairPatch.full_name = 'Sinh viên';
+    }
+    if (typeof raw.phone_number !== 'string') {
+      repairPatch.phone_number = '';
+    }
+    if (typeof raw.current_trust_score !== 'number') {
+      repairPatch.current_trust_score = 100;
+    }
+    if (typeof raw.status !== 'string') {
+      repairPatch.status = 'active';
+    }
+    if (!raw.created_at) {
+      repairPatch.created_at = nowServer;
+    }
+
+    tx.update(targetRef, repairPatch);
+  });
+}
+
+/**
+ * Admin cấp hoặc thu hồi quyền xem & trả lời hộp thư hỗ trợ cho tài khoản Manager.
+ * Mặc định Manager không được xem cuộc trò chuyện của người khác để đảm bảo bảo mật.
+ */
+export async function setManagerSupportChatPermissionByAdmin(
+  targetUid: string,
+  allowed: boolean,
+  actorUid?: string
+): Promise<void> {
+  const targetRef = doc(db, 'users', targetUid);
+
+  await runTransaction(db, async (tx) => {
+    const targetSnap = await tx.get(targetRef);
+    if (!targetSnap.exists()) {
+      throw new Error('Không tìm thấy hồ sơ người dùng trên Firestore.');
+    }
+
+    const raw = targetSnap.data();
+    const targetEmail = typeof raw.email === 'string' ? raw.email : '';
+    const targetStatus = typeof raw.status === 'string' ? raw.status : 'active';
+
+    if (actorUid && actorUid === targetUid) {
+      throw new Error('Bạn không thể tự thay đổi quyền xem hộp thư hỗ trợ của chính mình.');
+    }
+    if (isRootBootstrapAdminEmail(targetEmail)) {
+      throw new Error('Không thể thay đổi quyền của Admin gốc hệ thống.');
+    }
+    if (raw.role !== 'manager') {
+      throw new Error('Chỉ có thể cấp hoặc thu hồi quyền xem hộp thư hỗ trợ cho tài khoản Manager.');
+    }
+    if (allowed && targetStatus !== 'active') {
+      throw new Error('Tài khoản Manager đang bị tạm khóa nên không thể cấp quyền xem hộp thư hỗ trợ.');
+    }
+
+    const nowServer = serverTimestamp();
+    const repairPatch: Record<string, unknown> = {
+      can_manage_support_chats: allowed,
       updated_at: nowServer,
     };
 

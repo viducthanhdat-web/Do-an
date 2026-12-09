@@ -6,6 +6,8 @@ import { useAuth } from '../lib/FirebaseProvider';
 import { CATEGORY_LABELS, ItemDoc, normalizeItemDoc, toDateSafe } from '../types/schema';
 import { Package, Trash2, AlertCircle, Edit3, Eye, EyeOff } from 'lucide-react';
 import { motion } from 'motion/react';
+import { Pagination } from './Pagination';
+import { usePagination } from '../lib/usePagination';
 
 export const MyItems: React.FC<{ onEditItem?: (item: ItemDoc) => void }> = ({ onEditItem }) => {
   const [items, setItems] = useState<ItemDoc[]>([]);
@@ -13,6 +15,7 @@ export const MyItems: React.FC<{ onEditItem?: (item: ItemDoc) => void }> = ({ on
   const [errorMsg, setErrorMsg] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const { user } = useAuth();
+  const { currentPage, pageItems, setCurrentPage } = usePagination(items);
 
   useEffect(() => {
     if (!user) {
@@ -113,7 +116,7 @@ export const MyItems: React.FC<{ onEditItem?: (item: ItemDoc) => void }> = ({ on
 
       <div className="grid grid-cols-1 gap-4">
         {items.length > 0 ? (
-          items.map((item) => (
+          pageItems.map((item) => (
             <motion.div
               key={item.id}
               layout
@@ -256,6 +259,11 @@ export const MyItems: React.FC<{ onEditItem?: (item: ItemDoc) => void }> = ({ on
           </div>
         )}
       </div>
+      <Pagination
+        totalItems={items.length}
+        currentPage={currentPage}
+        onPageChange={setCurrentPage}
+      />
     </div>
   );
 };

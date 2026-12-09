@@ -20,7 +20,12 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { BOOTSTRAP_ADMIN_EMAIL, normalizeUserDoc, UserProfile } from '../types/schema';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  normalizePhoneNumber,
+  normalizeUserDoc,
+  UserProfile,
+} from '../types/schema';
 import { releaseExpiredHoldsIfAny } from './exchangeService';
 
 interface SignUpPayload {
@@ -105,7 +110,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           student_id_code: autoStudentId,
           email,
           full_name: pending?.fullName.trim() || firebaseUser.displayName || 'Sinh viên mới',
-          phone_number: pending?.phoneNumber.trim() || firebaseUser.phoneNumber || '',
+          phone_number: normalizePhoneNumber(
+            pending?.phoneNumber.trim() || firebaseUser.phoneNumber || ''
+          ),
           avatar_url: firebaseUser.photoURL || '',
           role: isDefaultAdmin ? 'admin' : 'student',
           current_trust_score: 100,
@@ -198,7 +205,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     studentIdCode,
     phoneNumber,
   }: SignUpPayload) => {
-    pendingSignUpRef.current = { email, fullName, studentIdCode, phoneNumber };
+    const normalizedPhone = normalizePhoneNumber(phoneNumber);
+    pendingSignUpRef.current = {
+      email,
+      fullName,
+      studentIdCode,
+      phoneNumber: normalizedPhone,
+    };
     const res = await createUserWithEmailAndPassword(auth, email.trim(), password);
     await initializeStudentProfile(res.user);
   };
@@ -212,7 +225,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     await updateDoc(doc(db, 'users', user.uid), {
       full_name: payload.full_name.trim(),
       student_id_code: payload.student_id_code.trim().toUpperCase(),
-      phone_number: payload.phone_number.trim(),
+      phone_number: normalizePhoneNumber(payload.phone_number),
       updated_at: serverTimestamp(),
     });
   };

@@ -2,7 +2,7 @@ rules_version = '2';
 
 // =============================================================================
 // UniExchange — Cloud Firestore Security Rules (v2)
-// Standardized snake_case Schema (8 Root Collections + 3 Subcollections)
+// Standardized snake_case Schema (8 Root Collections + 4 Subcollections)
 // =============================================================================
 //
 // Assumed Data Model
@@ -91,6 +91,12 @@ rules_version = '2';
 //    - cancel_reason: string | null (optional, <= 500 chars)
 //    - created_at: timestamp (required, immutable, == request.time on create)
 //    - updated_at: timestamp (required, == request.time on write)
+//
+// 8a. /holds/{holdId}/messages/{messageId} (Private transaction chat)
+//     - sender_uid: string (required, == request.auth.uid)
+//     - text: string (required, 1..1000 chars)
+//     - created_at: timestamp (required, == request.time)
+//     - students in the hold may read/write; Admin may read; Manager cannot access
 //
 // 9. /meetups/{meetupId}
 //    - hold_id: string (required)
@@ -201,6 +207,22 @@ service cloud.firestore {
       return isSignedIn() && userDoc != null && userDoc.data.get('status', 'active') == 'active';
     }
 
+    function isContactBlacklisted(kind, value) {
+      return exists(
+        /databases/$(database)/documents/blacklisted_contacts/$(kind + '_' + value)
+      );
+    }
+
+    function isRequestContactAllowed(data) {
+      return (!('email' in request.auth.token) ||
+              !isContactBlacklisted('email', request.auth.token.email.lower())) &&
+             (!('phone_number' in request.auth.token) ||
+              !isContactBlacklisted('phone', request.auth.token.phone_number)) &&
+             !isContactBlacklisted('email', data.email.lower()) &&
+             (data.phone_number == '' ||
+              !isContactBlacklisted('phone', data.phone_number));
+    }
+
     function isItemSeller(itemId) {
       let itemDoc = get(/databases/$(database)/documents/items/$(itemId));
       return isSignedIn() && itemDoc != null && itemDoc.data.seller_id == request.auth.uid;
@@ -273,8 +295,9 @@ service cloud.firestore {
       ];
       let allowed = [
         'uid', 'student_id_code', 'email', 'full_name', 'phone_number',
-        'avatar_url', 'role', 'current_trust_score', 'status',
-        'hold_locked_until', 'last_trust_ref_id', 'created_at', 'updated_at'
+        'avatar_url', 'role', 'can_manage_support_chats', 'current_trust_score', 'status',
+        'hold_locked_until', 'last_trust_ref_id', 'account_deleted', 'is_blacklisted',
+        'created_at', 'updated_at'
       ];
       return hasRequiredFields(data, required) &&
              hasOnlyAllowedFields(data, allowed) &&
@@ -285,9 +308,13 @@ service cloud.firestore {
              data.phone_number is string && data.phone_number.size() <= 30 &&
              isOptionalNullableString(data, 'avatar_url', 200000) &&
              data.role in ['student', 'manager', 'admin'] &&
+             (!('can_manage_support_chats' in data) || data.can_manage_support_chats is bool) &&
              data.current_trust_score is int && data.current_trust_score >= 0 && data.current_trust_score <= 1000 &&
              data.status in ['active', 'locked', 'suspended', 'banned', 'disabled'] &&
+             (!('account_deleted' in data) || data.account_deleted is bool) &&
+             (!('is_blacklisted' in data) || data.is_blacklisted is bool) &&
              (data.role != 'manager' || data.status == 'active') &&
+             (data.get('can_manage_support_chats', false) == false || (data.role in ['manager', 'admin'] && data.status == 'active')) &&
              (!('hold_locked_until' in data) || data.hold_locked_until == null ||
               data.hold_locked_until is timestamp ||
               (data.hold_locked_until is string && data.hold_locked_until.size() <= 64)) &&
@@ -396,8 +423,12 @@ service cloud.firestore {
         'item_id', 'item_title', 'item_type', 'item_price', 'primary_image',
         'seller_id', 'seller_summary', 'requester_id', 'requester_summary',
         'meetup_summary', 'hold_start_time', 'hold_expires_at', 'hold_status',
-        'cancel_reason', 'created_at', 'updated_at'
+        'cancel_reason', 'last_chat_message_id', 'last_chat_message_sender_uid',
+        'last_chat_message_at', 'created_at', 'updated_at'
       ];
+      let hasChatSummary = 'last_chat_message_id' in data ||
+                           'last_chat_message_sender_uid' in data ||
+                           'last_chat_message_at' in data;
       return hasRequiredFields(data, required) &&
              hasOnlyAllowedFields(data, allowed) &&
              isValidId(data.item_id) &&
@@ -426,6 +457,13 @@ service cloud.firestore {
               data.meetup_summary.proposed_time <= data.hold_expires_at) &&
              data.hold_status in ['active', 'cancelled', 'converted', 'expired'] &&
              isOptionalNullableString(data, 'cancel_reason', 500) &&
+             (!hasChatSummary ||
+              (data.keys().hasAll([
+                 'last_chat_message_id', 'last_chat_message_sender_uid', 'last_chat_message_at'
+               ]) &&
+               isValidId(data.last_chat_message_id) &&
+               isValidId(data.last_chat_message_sender_uid) &&
+               data.last_chat_message_at is timestamp)) &&
              data.created_at is timestamp &&
              data.updated_at is timestamp;
     }
@@ -709,6 +747,27 @@ service cloud.firestore {
              );
     }
 
+    function isValidHoldChatUpdate(holdId) {
+      let messageId = incoming().get('last_chat_message_id', '');
+      let message = getAfter(
+        /databases/$(database)/documents/holds/$(holdId)/messages/$(messageId)
+      );
+      return isSignedIn() &&
+             (isOwner(existing().requester_id) || isOwner(existing().seller_id)) &&
+             existing().hold_status == 'active' &&
+             incoming().hold_status == 'active' &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'last_chat_message_id', 'last_chat_message_sender_uid',
+               'last_chat_message_at', 'updated_at'
+             ]) &&
+             incoming().last_chat_message_sender_uid == request.auth.uid &&
+             incoming().last_chat_message_at == request.time &&
+             incoming().updated_at == request.time &&
+             message != null &&
+             message.data.get('sender_uid', '') == request.auth.uid &&
+             message.data.get('created_at', null) == request.time;
+    }
+
     function isValidHoldStateSync(holdId) {
       let itemAfter = getAfter(/databases/$(database)/documents/items/$(existing().item_id));
       let reqAfter = getAfter(/databases/$(database)/documents/users/$(existing().requester_id));
@@ -769,16 +828,22 @@ service cloud.firestore {
     // =========================================================================
 
     match /users/{userId} {
-      allow get: if isSignedIn();
-      allow list: if isAdmin();
+      allow get: if isOwner(userId) ||
+                    isAdmin() ||
+                    (isSignedIn() && resource.data.role == 'student');
+      allow list: if isAdmin() ||
+                    (isDatabaseManager() && resource.data.role == 'student');
 
       allow create: if isOwner(userId) &&
                     isValidId(userId) &&
                     isValidUser(incoming()) &&
+                    isRequestContactAllowed(incoming()) &&
                     (!('uid' in incoming()) || incoming().uid == userId) &&
                     incoming().current_trust_score == 100 &&
                     incoming().status == 'active' &&
+                    incoming().get('account_deleted', false) == false &&
                     incoming().get('last_trust_ref_id', null) == null &&
+                    incoming().get('can_manage_support_chats', false) == false &&
                     (incoming().role == 'student' ||
                      (incoming().role == 'admin' && isBootstrapAdminEmail())) &&
                     incoming().created_at == request.time &&
@@ -787,6 +852,7 @@ service cloud.firestore {
       allow update: if isValidUser(incoming()) && (
                       // Owner updating own editable profile fields only
                       (isOwner(userId) &&
+                       isRequestContactAllowed(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'student_id_code', 'full_name', 'phone_number', 'avatar_url', 'updated_at'
                        ]) &&
@@ -800,7 +866,16 @@ service cloud.firestore {
                        ]) &&
                        incoming().updated_at == request.time &&
                        isValidControlledTrustUpdate(userId)) ||
+                      (isDatabaseManager() &&
+                       existing().role == 'student' &&
+                       incoming().role == 'student' &&
+                       isRequestContactAllowed(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'student_id_code', 'full_name', 'phone_number', 'avatar_url', 'status', 'updated_at'
+                       ]) &&
+                       incoming().updated_at == request.time) ||
                       (isAdmin() &&
+                       (!existing().get('is_blacklisted', false) || incoming().status != 'active') &&
                        (existing().email != 'viducthanhdat3@gmail.com' ||
                         (incoming().role == 'admin' && incoming().status == 'active' && incoming().email == existing().email)))
                     );
@@ -828,6 +903,11 @@ service cloud.firestore {
 
         allow update, delete: if false;
       }
+    }
+
+    match /blacklisted_contacts/{contactId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
     }
 
     // =========================================================================
@@ -1020,7 +1100,9 @@ service cloud.firestore {
                        (
                          // Branch A: Active meetup coordination & buyer receipt handshake
                          isValidHoldMeetupUpdate() ||
-                         // Branch B: Hold resolution (converted | cancelled | expired)
+                         // Branch B: Direct chat summary updated with its message
+                         isValidHoldChatUpdate(holdId) ||
+                         // Branch C: Hold resolution (converted | cancelled | expired)
                          (incoming().diff(existing()).affectedKeys().hasOnly([
                             'hold_status', 'cancel_reason', 'updated_at'
                           ]) &&
@@ -1032,6 +1114,47 @@ service cloud.firestore {
                     );
 
       allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        function isHoldParticipant() {
+          let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+          let hold = get(/databases/$(database)/documents/holds/$(holdId));
+          return isSignedIn() &&
+                 userDoc != null &&
+                 userDoc.data.get('role', '') == 'student' &&
+                 userDoc.data.get('status', 'active') == 'active' &&
+                 hold != null &&
+                 (hold.data.requester_id == request.auth.uid ||
+                  hold.data.seller_id == request.auth.uid);
+        }
+
+        function isActiveHold() {
+          let hold = get(/databases/$(database)/documents/holds/$(holdId));
+          return hold != null && hold.data.get('hold_status', '') == 'active';
+        }
+
+        function isMessageSummaryUpdated() {
+          let hold = getAfter(/databases/$(database)/documents/holds/$(holdId));
+          return hold != null &&
+                 hold.data.get('last_chat_message_id', '') == messageId &&
+                 hold.data.get('last_chat_message_sender_uid', '') == request.auth.uid &&
+                 hold.data.get('last_chat_message_at', null) == request.time;
+        }
+
+        allow read: if isHoldParticipant() || isAdmin();
+        allow create: if isHoldParticipant() &&
+                      isActiveHold() &&
+                      isValidId(messageId) &&
+                      incoming().keys().hasOnly(['sender_uid', 'text', 'created_at']) &&
+                      incoming().keys().hasAll(['sender_uid', 'text', 'created_at']) &&
+                      incoming().sender_uid == request.auth.uid &&
+                      incoming().text is string &&
+                      incoming().text.size() > 0 &&
+                      incoming().text.size() <= 1000 &&
+                      incoming().created_at == request.time &&
+                      isMessageSummaryUpdated();
+        allow update, delete: if false;
+      }
     }
 
     // =========================================================================
@@ -1124,6 +1247,105 @@ service cloud.firestore {
                       isTransactionParticipantAfter(txId) &&
                       incoming().changed_by == request.auth.uid &&
                       incoming().timestamp == request.time;
+
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // 12. /support_chats/{chatId} + /support_chats/{chatId}/messages/{msgId}
+    // Phân quyền bảo mật: Admin có toàn quyền; Manager mặc định bị khóa
+    // (chỉ xem khi được Admin cấp quyền can_manage_support_chats == true).
+    // =========================================================================
+
+    function isAuthorizedSupportManager() {
+      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return userDoc != null &&
+             userDoc.data.get('status', 'active') == 'active' &&
+             userDoc.data.get('role', '') == 'manager' &&
+             userDoc.data.get('can_manage_support_chats', false) == true;
+    }
+
+    function canAccessAllSupportChats() {
+      return isAdmin() || (isSignedIn() && isAuthorizedSupportManager());
+    }
+
+    function isValidSupportChatDoc(data) {
+      return hasRequiredFields(data, [
+               'student_id', 'student_name', 'status',
+               'last_message_text', 'last_message_sender',
+               'created_at', 'updated_at'
+             ]) &&
+             isValidId(data.student_id) &&
+             data.student_name is string && data.student_name.size() >= 1 && data.student_name.size() <= 100 &&
+             data.status in ['resolved', 'needs_human'] &&
+             data.last_message_text is string && data.last_message_text.size() <= 2000 &&
+             data.last_message_sender in ['student', 'bot', 'staff'];
+    }
+
+    function isValidSupportMessageDoc(data) {
+      return hasRequiredFields(data, [
+               'chat_id', 'sender_type', 'sender_name', 'sender_role', 'text', 'created_at'
+             ]) &&
+             isValidId(data.chat_id) &&
+             data.sender_type in ['student', 'bot', 'staff'] &&
+             data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 100 &&
+             data.sender_role in ['student', 'manager', 'admin', 'bot'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             data.created_at == request.time;
+    }
+
+    match /support_chats/{chatId} {
+      allow read: if isOwner(chatId) || canAccessAllSupportChats();
+
+      allow create: if isOwner(chatId) &&
+                    isActiveUser() &&
+                    isValidId(chatId) &&
+                    isValidSupportChatDoc(incoming()) &&
+                    incoming().student_id == request.auth.uid &&
+                    incoming().resolved_by != 'staff' &&
+                    incoming().created_at == request.time &&
+                    incoming().updated_at == request.time;
+
+      allow update: if isValidSupportChatDoc(incoming()) &&
+                    incoming().student_id == existing().student_id && (
+                      (isOwner(chatId) &&
+                       isActiveUser() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['unread_by_student']) &&
+                       incoming().unread_by_student == 0) ||
+                      (canAccessAllSupportChats() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['unread_by_staff']) &&
+                       incoming().unread_by_staff == 0) ||
+                      (isOwner(chatId) &&
+                       isActiveUser() &&
+                       incoming().resolved_by != 'staff' &&
+                       incoming().updated_at == request.time) ||
+                      (canAccessAllSupportChats() &&
+                       incoming().updated_at == request.time)
+                    );
+
+      allow delete: if isAdmin();
+
+      match /messages/{msgId} {
+        allow read: if isOwner(chatId) || canAccessAllSupportChats();
+
+        allow create: if isValidId(msgId) &&
+                      isValidSupportMessageDoc(incoming()) &&
+                      incoming().chat_id == chatId && (
+                        (isOwner(chatId) &&
+                         isActiveUser() && (
+                           (incoming().sender_type == 'student' &&
+                            incoming().sender_uid == request.auth.uid &&
+                            incoming().sender_role == 'student') ||
+                           (incoming().sender_type == 'bot' &&
+                            incoming().sender_uid == null &&
+                            incoming().sender_role == 'bot')
+                         )) ||
+                        (canAccessAllSupportChats() &&
+                         incoming().sender_type == 'staff' &&
+                         incoming().sender_uid == request.auth.uid &&
+                         incoming().sender_role in ['admin', 'manager'])
+                      );
 
         allow update, delete: if false;
       }

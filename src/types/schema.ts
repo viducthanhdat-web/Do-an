@@ -9,6 +9,9 @@ export interface UserProfile {
   phone_number: string;
   avatar_url: string;
   role: UserRole;
+  can_manage_support_chats?: boolean;
+  account_deleted?: boolean;
+  is_blacklisted?: boolean;
   current_trust_score: number;
   status: UserStatus;
   hold_locked_until: any | null;
@@ -134,6 +137,9 @@ export interface HoldDoc {
   hold_expires_at: any;
   hold_status: HoldStatus;
   cancel_reason: string | null;
+  last_chat_message_id?: string;
+  last_chat_message_sender_uid?: string;
+  last_chat_message_at?: any;
   created_at: any;
   updated_at: any;
 }
@@ -203,6 +209,26 @@ export function isRootBootstrapAdminEmail(email?: string | null): boolean {
   return (email || '').trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
 }
 
+export function normalizePhoneNumber(value: string): string {
+  const phone = value.trim();
+  if (!phone) return '';
+  if (!/^\+?[\d\s()-]+$/.test(phone)) {
+    throw new Error('Số điện thoại chỉ được chứa chữ số và ký tự +, dấu cách, dấu ngoặc hoặc dấu gạch ngang.');
+  }
+  const digits = phone.replace(/[^\d]/g, '');
+  const normalized = phone.startsWith('+')
+    ? `+${digits}`
+    : digits.startsWith('0')
+    ? `+84${digits.slice(1)}`
+    : digits.startsWith('84')
+    ? `+${digits}`
+    : '';
+  if (!/^\+[1-9]\d{7,14}$/.test(normalized)) {
+    throw new Error('Số điện thoại không hợp lệ. Hãy dùng định dạng quốc tế, ví dụ +84901234567.');
+  }
+  return normalized;
+}
+
 export function hasActiveManagerAccess(
   profile?: Pick<UserProfile, 'role' | 'status'> | null
 ): boolean {
@@ -218,6 +244,14 @@ export function hasStaffAccess(
   );
 }
 
+export function hasSupportChatAccess(
+  profile?: Pick<UserProfile, 'role' | 'status' | 'can_manage_support_chats'> | null
+): boolean {
+  if (!profile || profile.status !== 'active') return false;
+  if (profile.role === 'admin') return true;
+  return profile.role === 'manager' && Boolean(profile.can_manage_support_chats);
+}
+
 export const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'Admin (Quản trị viên)',
   manager: 'Manager (Quản lý kiểm duyệt)',
@@ -231,9 +265,9 @@ export const ROLE_SHORT_LABELS: Record<UserRole, string> = {
 };
 
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
-  admin: 'Toàn quyền hệ thống: Duyệt bài, Danh mục, Điểm tín nhiệm, Khóa tài khoản & Bổ nhiệm/Xóa quyền Manager.',
-  manager: 'Quản lý nội dung: Chỉ được Duyệt/Từ chối/Ẩn bài đăng và Quản lý Danh mục/Môn học/Điểm hẹn (không can thiệp tài khoản & điểm tín nhiệm).',
-  student: 'Thành viên sàn trao đổi: Đăng chia sẻ học liệu, tìm kiếm và đặt giữ chỗ 24–48h.',
+  admin: 'Toàn quyền hệ thống: quản lý tài khoản và role, tạo/xóa tài khoản, danh sách đen, kiểm duyệt bài, điểm tín nhiệm và toàn bộ hộp thư hỗ trợ.',
+  manager: 'Quản lý nội dung và hồ sơ Sinh viên. Không được đổi role, xóa tài khoản hay quản lý danh sách đen. Mặc định KHÔNG xem được cuộc trò chuyện của người khác (chỉ xem khi được Admin cấp quyền).',
+  student: 'Thành viên sàn trao đổi: Đăng chia sẻ học liệu, tìm kiếm, đặt giữ chỗ 24–48h và chỉ xem phòng hỗ trợ cá nhân của chính mình.',
 };
 
 export const CATEGORY_LABELS: Record<string, string> = {
@@ -282,6 +316,14 @@ export function normalizeUserDoc(
     phone_number: raw?.phone_number ?? raw?.phoneNumber ?? fallback?.phoneNumber ?? '',
     avatar_url: raw?.avatar_url ?? raw?.photoURL ?? fallback?.photoURL ?? '',
     role: resolvedRole,
+    account_deleted: Boolean(raw?.account_deleted),
+    is_blacklisted: Boolean(raw?.is_blacklisted),
+    can_manage_support_chats:
+      resolvedRole === 'admin'
+        ? true
+        : resolvedRole === 'manager' &&
+          (raw?.status || 'active') === 'active' &&
+          Boolean(raw?.can_manage_support_chats),
     current_trust_score:
       typeof raw?.current_trust_score === 'number'
         ? raw.current_trust_score
@@ -357,6 +399,9 @@ export function normalizeHoldDoc(id: string, raw: any): HoldDoc {
     hold_expires_at: expiresRaw,
     hold_status: raw.hold_status || (raw.status === 'completed' ? 'converted' : raw.status) || 'active',
     cancel_reason: raw.cancel_reason ?? null,
+    last_chat_message_id: raw.last_chat_message_id || undefined,
+    last_chat_message_sender_uid: raw.last_chat_message_sender_uid || undefined,
+    last_chat_message_at: raw.last_chat_message_at ?? undefined,
     created_at: raw.created_at || raw.createdAt,
     updated_at: raw.updated_at || raw.created_at,
   };
@@ -417,4 +462,98 @@ export function toDateSafe(ts: any): Date {
   if (typeof ts.seconds === 'number') return new Date(ts.seconds * 1000);
   const parsed = new Date(ts);
   return isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+export type SupportChatStatus = 'resolved' | 'needs_human';
+export type SupportMessageSenderType = 'student' | 'bot' | 'staff';
+export type SupportEscalationReason = 'unmatched' | 'human_requested' | 'restricted_scope';
+
+export interface SupportChatDoc {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_email: string;
+  student_code: string;
+  student_trust_score: number;
+  status: SupportChatStatus;
+  resolved_by: 'bot' | 'staff' | null;
+  last_handled_by_uid?: string | null;
+  last_handled_by_name?: string | null;
+  last_handled_by_role?: UserRole | null;
+  escalation_reason?: SupportEscalationReason | null;
+  last_unanswered_question?: string | null;
+  last_message_text: string;
+  last_message_sender: SupportMessageSenderType;
+  unread_by_staff: number;
+  unread_by_student: number;
+  created_at: any;
+  updated_at: any;
+}
+
+export interface SupportMessageDoc {
+  id: string;
+  chat_id: string;
+  sender_type: SupportMessageSenderType;
+  sender_uid: string | null;
+  sender_name: string;
+  sender_role: UserRole | 'bot';
+  text: string;
+  intent_id?: string | null;
+  needs_human?: boolean;
+  quick_replies?: string[];
+  client_ts: number;
+  created_at: any;
+}
+
+export function normalizeSupportChatDoc(id: string, raw: any): SupportChatDoc {
+  return {
+    id,
+    student_id: raw?.student_id || id,
+    student_name: raw?.student_name || 'Sinh viên',
+    student_email: raw?.student_email || '',
+    student_code: raw?.student_code || '',
+    student_trust_score:
+      typeof raw?.student_trust_score === 'number' ? raw.student_trust_score : 100,
+    status: raw?.status === 'needs_human' ? 'needs_human' : 'resolved',
+    resolved_by:
+      raw?.resolved_by === 'bot' || raw?.resolved_by === 'staff' ? raw.resolved_by : null,
+    last_handled_by_uid: raw?.last_handled_by_uid ?? null,
+    last_handled_by_name: raw?.last_handled_by_name ?? null,
+    last_handled_by_role: raw?.last_handled_by_role ?? null,
+    escalation_reason: raw?.escalation_reason ?? null,
+    last_unanswered_question: raw?.last_unanswered_question ?? null,
+    last_message_text: raw?.last_message_text || '',
+    last_message_sender:
+      raw?.last_message_sender === 'student' ||
+      raw?.last_message_sender === 'bot' ||
+      raw?.last_message_sender === 'staff'
+        ? raw.last_message_sender
+        : 'bot',
+    unread_by_staff: typeof raw?.unread_by_staff === 'number' ? raw.unread_by_staff : 0,
+    unread_by_student: typeof raw?.unread_by_student === 'number' ? raw.unread_by_student : 0,
+    created_at: raw?.created_at || null,
+    updated_at: raw?.updated_at || raw?.created_at || null,
+  };
+}
+
+export function normalizeSupportMessageDoc(id: string, raw: any): SupportMessageDoc {
+  return {
+    id,
+    chat_id: raw?.chat_id || '',
+    sender_type:
+      raw?.sender_type === 'student' ||
+      raw?.sender_type === 'bot' ||
+      raw?.sender_type === 'staff'
+        ? raw.sender_type
+        : 'bot',
+    sender_uid: raw?.sender_uid ?? null,
+    sender_name: raw?.sender_name || 'Trợ lý UniExchange (Bot)',
+    sender_role: raw?.sender_role || 'bot',
+    text: raw?.text || '',
+    intent_id: raw?.intent_id ?? null,
+    needs_human: Boolean(raw?.needs_human),
+    quick_replies: Array.isArray(raw?.quick_replies) ? raw.quick_replies : [],
+    client_ts: typeof raw?.client_ts === 'number' ? raw.client_ts : 0,
+    created_at: raw?.created_at || null,
+  };
 }

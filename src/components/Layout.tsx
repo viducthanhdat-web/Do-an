@@ -1,4 +1,6 @@
 import React from 'react';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
 import {
   Library,
@@ -12,9 +14,9 @@ import {
   MessageCircle,
   CheckCircle2
 } from 'lucide-react';
-import { cn } from '../lib/utils';
+import { cn, logFirestoreError, OperationType } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
-import { hasActiveManagerAccess, ROLE_SHORT_LABELS } from '../types/schema';
+import { hasActiveManagerAccess, hasSupportChatAccess, ROLE_SHORT_LABELS } from '../types/schema';
 import { LoginModal } from './LoginModal';
 import { ProfileModal } from './ProfileModal';
 
@@ -22,10 +24,11 @@ interface SidebarItemProps {
   icon: React.ElementType;
   label: string;
   active?: boolean;
+  badge?: number;
   onClick: () => void;
 }
 
-const SidebarItem = ({ icon: Icon, label, active, onClick }: SidebarItemProps) => (
+const SidebarItem = ({ icon: Icon, label, active, badge, onClick }: SidebarItemProps) => (
   <button
     onClick={onClick}
     className={cn(
@@ -36,7 +39,17 @@ const SidebarItem = ({ icon: Icon, label, active, onClick }: SidebarItemProps) =
     )}
   >
     <Icon size={20} />
-    <span className="font-medium">{label}</span>
+    <span className="font-medium flex-1 text-left">{label}</span>
+    {typeof badge === 'number' && badge > 0 && (
+      <span
+        className={cn(
+          'px-2 py-0.5 rounded-full text-[11px] font-bold leading-none',
+          active ? 'bg-amber-400 text-slate-950' : 'bg-amber-500 text-white'
+        )}
+      >
+        {badge > 99 ? '99+' : badge}
+      </span>
+    )}
   </button>
 );
 
@@ -53,6 +66,36 @@ export const Layout: React.FC<{
   const setIsLoginModalOpen = onLoginOpenChange;
   const [isProfileModalOpen, setIsProfileModalOpen] = React.useState(false);
   const [logoutMessage, setLogoutMessage] = React.useState('');
+  const [supportBadgeCount, setSupportBadgeCount] = React.useState(0);
+  const canManageSupport = hasSupportChatAccess(profile);
+
+  React.useEffect(() => {
+    if (!user || !profile) {
+      setSupportBadgeCount(0);
+      return;
+    }
+
+    if (canManageSupport) {
+      const q = query(collection(db, 'support_chats'), where('status', '==', 'needs_human'));
+      const unsub = onSnapshot(
+        q,
+        (snap) => setSupportBadgeCount(snap.size),
+        (err) => logFirestoreError(err, OperationType.LIST, 'support_chats')
+      );
+      return () => unsub();
+    }
+
+    const unsub = onSnapshot(
+      doc(db, 'support_chats', user.uid),
+      (snap) => {
+        const data = snap.data();
+        setSupportBadgeCount(typeof data?.unread_by_student === 'number' ? data.unread_by_student : 0);
+      },
+      (err) => logFirestoreError(err, OperationType.GET, `support_chats/${user.uid}`)
+    );
+    return () => unsub();
+  }, [user, profile, canManageSupport]);
+
   React.useEffect(() => {
     if (!logoutMessage) return;
 
@@ -151,6 +194,7 @@ export const Layout: React.FC<{
                 icon={item.icon}
                 label={item.label}
                 active={activeTab === item.id}
+                badge={item.id === 'messages' ? supportBadgeCount : undefined}
                 onClick={() => {
                   setActiveTab(item.id);
                   setIsSidebarOpen(false);
