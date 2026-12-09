@@ -18,9 +18,12 @@ import {
   MeetupLocationDoc,
   normalizeItemDoc,
   normalizeUserDoc,
+  ROLE_DESCRIPTIONS,
+  ROLE_LABELS,
   SubjectDoc,
   toDateSafe,
   UserProfile,
+  UserRole,
 } from '../types/schema';
 import {
   ShieldCheck,
@@ -62,8 +65,12 @@ export const AdminDashboard: React.FC = () => {
   const [campus, setCampus] = useState('Khuôn viên chính');
   const [landmark, setLandmark] = useState('');
 
+  const isAdmin = profile?.role === 'admin';
+  const isManager = profile?.role === 'manager';
+  const isStaff = isAdmin || isManager;
+
   useEffect(() => {
-    if (profile?.role !== 'admin') return;
+    if (!isStaff) return;
 
     const unsubItems = onSnapshot(
       collection(db, 'items'),
@@ -116,32 +123,35 @@ export const AdminDashboard: React.FC = () => {
       }
     );
 
-    const unsubUsers = onSnapshot(
-      collection(db, 'users'),
-      (snap) => {
-        const list: UserProfile[] = [];
-        snap.forEach((d) => list.push(normalizeUserDoc(d.id, d.data())));
-        setUsersList(list);
-      },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, 'users');
-        setErrorMsg(formatUserError(err, 'Không thể tải danh sách sinh viên.'));
-      }
-    );
+    let unsubUsers: (() => void) | null = null;
+    if (isAdmin) {
+      unsubUsers = onSnapshot(
+        collection(db, 'users'),
+        (snap) => {
+          const list: UserProfile[] = [];
+          snap.forEach((d) => list.push(normalizeUserDoc(d.id, d.data())));
+          setUsersList(list);
+        },
+        (err) => {
+          logFirestoreError(err, OperationType.LIST, 'users');
+          setErrorMsg(formatUserError(err, 'Không thể tải danh sách sinh viên.'));
+        }
+      );
+    }
 
     return () => {
       unsubItems();
       unsubCat();
       unsubSub();
       unsubLoc();
-      unsubUsers();
+      if (unsubUsers) unsubUsers();
     };
-  }, [profile]);
+  }, [isStaff, isAdmin]);
 
-  if (profile?.role !== 'admin') {
+  if (!isStaff) {
     return (
       <div className="bg-white border border-slate-200 rounded-3xl p-16 text-center">
-        <p className="text-red-600 font-bold">Khu vực chỉ dành cho Quản trị viên (Admin).</p>
+        <p className="text-red-600 font-bold">Khu vực chỉ dành cho Quản trị viên (Admin) hoặc Quản lý kiểm duyệt (Manager).</p>
       </div>
     );
   }
@@ -305,12 +315,14 @@ export const AdminDashboard: React.FC = () => {
     await handleAdjustTrust(targetUser, parsed, 'ADMIN_ADJUST', reason.trim());
   };
 
-  const handleToggleUserRole = async (targetUser: UserProfile) => {
-    const nextRole = targetUser.role === 'admin' ? 'student' : 'admin';
+  const handleChangeUserRole = async (targetUser: UserProfile, nextRole: UserRole) => {
+    if (targetUser.role === nextRole) return;
     const confirmMsg =
-      nextRole === 'admin'
-        ? `Cấp toàn quyền Quản trị viên (Manager/Admin) cho ${targetUser.full_name} (${targetUser.email})?`
-        : `Thu hồi quyền Quản trị viên và chuyển ${targetUser.full_name} về Sinh viên?`;
+      nextRole === 'student'
+        ? `Xóa quyền quản lý/quản trị của ${targetUser.full_name} (${targetUser.email}) và chuyển về chức vụ Sinh viên?`
+        : nextRole === 'manager'
+        ? `Bổ nhiệm ${targetUser.full_name} (${targetUser.email}) giữ chức vụ Manager (chỉ Duyệt bài & Quản lý danh mục, không can thiệp tài khoản/điểm tín nhiệm)?`
+        : `Nâng ${targetUser.full_name} (${targetUser.email}) lên toàn quyền Admin (Quản trị viên)?`;
     if (!window.confirm(confirmMsg)) return;
 
     setErrorMsg('');
@@ -319,12 +331,12 @@ export const AdminDashboard: React.FC = () => {
     try {
       await setUserRoleByAdmin(targetUser.uid, nextRole);
       setFeedbackMsg(
-        nextRole === 'admin'
-          ? `Đã cấp quyền Quản trị viên cho ${targetUser.full_name} (${targetUser.email}).`
-          : `Đã chuyển vai trò của ${targetUser.full_name} về Sinh viên.`
+        nextRole === 'student'
+          ? `Đã xóa quyền của ${targetUser.full_name} (${targetUser.email}) — hiện là Sinh viên.`
+          : `Đã cập nhật chức vụ của ${targetUser.full_name} (${targetUser.email}) thành ${ROLE_LABELS[nextRole]}.`
       );
     } catch (err: unknown) {
-      setErrorMsg(formatUserError(err, 'Không thể cập nhật vai trò tài khoản.'));
+      setErrorMsg(formatUserError(err, 'Không thể cập nhật chức vụ tài khoản.'));
     } finally {
       setBusyKey(null);
     }
@@ -357,12 +369,22 @@ export const AdminDashboard: React.FC = () => {
     <div className="space-y-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-3xl font-black text-slate-900 flex items-center gap-3">
-            <ShieldCheck className="text-emerald-600" size={32} />
-            Bảng Điều Khiển Quản Trị (FR-03 &amp; FR-07)
-          </h2>
+          <div className="flex items-center gap-3 flex-wrap">
+            <h2 className="text-3xl font-black text-slate-900 flex items-center gap-3">
+              <ShieldCheck className={isAdmin ? 'text-rose-600' : 'text-indigo-600'} size={32} />
+              {isAdmin ? 'Bảng Điều Khiển Quản Trị Hệ Thống' : 'Bảng Điều Khiển Kiểm Duyệt Nội Dung'}
+            </h2>
+            <span
+              className={cn(
+                'px-3 py-1 rounded-full text-xs font-black uppercase',
+                isAdmin ? 'bg-rose-100 text-rose-700' : 'bg-indigo-100 text-indigo-700'
+              )}
+            >
+              Chức vụ của bạn: {profile ? ROLE_LABELS[profile.role] : ''}
+            </span>
+          </div>
           <p className="text-sm text-slate-500 font-medium mt-1">
-            Kiểm duyệt tin đăng, quản trị danh mục học phần/điểm hẹn và giám sát Điểm tín nhiệm sinh viên.
+            {profile ? ROLE_DESCRIPTIONS[profile.role] : ''}
           </p>
         </div>
 
@@ -410,15 +432,17 @@ export const AdminDashboard: React.FC = () => {
         >
           Danh mục, Môn học &amp; Điểm hẹn ({categories.length + subjects.length + locations.length})
         </button>
-        <button
-          onClick={() => setSubTab('users')}
-          className={cn(
-            'px-5 py-2.5 rounded-xl text-xs font-bold transition-all',
-            subTab === 'users' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-          )}
-        >
-          Giám sát Điểm tín nhiệm ({usersList.length})
-        </button>
+        {isAdmin && (
+          <button
+            onClick={() => setSubTab('users')}
+            className={cn(
+              'px-5 py-2.5 rounded-xl text-xs font-bold transition-all',
+              subTab === 'users' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            )}
+          >
+            Phân quyền Chức vụ &amp; Điểm tín nhiệm ({usersList.length})
+          </button>
+        )}
       </div>
 
       {/* TAB 1: MODERATION */}
@@ -653,130 +677,177 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: USERS & TRUST SCORE MANAGEMENT */}
-      {subTab === 'users' && (
-        <div className="bg-white border border-slate-200 rounded-3xl overflow-x-auto">
-          <table className="w-full text-left">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-100">
-                <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Sinh viên</th>
-                <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Điểm tín nhiệm</th>
-                <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Trạng thái</th>
-                <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase text-right">
-                  Xử lý vi phạm / Khiếu nại (FR-07)
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {usersList.map((u) => (
-                <tr key={u.uid}>
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="font-bold text-slate-900">
-                        {u.full_name} <span className="text-xs text-slate-400">({u.student_id_code})</span>
-                      </p>
-                      <span
-                        className={cn(
-                          'px-2 py-0.5 rounded-md text-[10px] font-black uppercase',
-                          u.role === 'admin'
-                            ? 'bg-indigo-100 text-indigo-700'
-                            : 'bg-slate-100 text-slate-600'
-                        )}
-                      >
-                        {u.role === 'admin' ? 'Manager / Admin' : 'Student'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500">{u.email}</p>
-                  </td>
-                  <td className="px-6 py-4">
-                    <span
-                      className={cn(
-                        'px-3 py-1 rounded-full text-xs font-black',
-                        u.current_trust_score >= 80
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : u.current_trust_score >= 50
-                          ? 'bg-amber-100 text-amber-700'
-                          : 'bg-red-100 text-red-700'
-                      )}
-                    >
-                      {u.current_trust_score} điểm {u.current_trust_score < 50 && '(Đã khóa Hold)'}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4">
-                    <span
-                      className={cn(
-                        'px-2.5 py-1 rounded-lg text-[11px] font-black uppercase',
-                        u.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-100 text-red-700'
-                      )}
-                    >
-                      {u.status}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 text-right">
-                    <div className="flex flex-wrap justify-end gap-2">
-                      <button
-                        disabled={busyKey === `trust-${u.uid}`}
-                        onClick={() =>
-                          handleAdjustTrust(
-                            u,
-                            -30,
-                            'NO_SHOW',
-                            'Admin xác nhận vi phạm không đến điểm hẹn (No-show: -30 điểm)'
-                          )
-                        }
-                        className="px-3 py-1.5 bg-red-50 text-red-600 rounded-xl text-xs font-bold hover:bg-red-100 inline-flex items-center gap-1 disabled:opacity-50"
-                      >
-                        <AlertTriangle size={13} /> Phạt No-show (-30đ)
-                      </button>
-                      <button
-                        disabled={busyKey === `trust-${u.uid}`}
-                        onClick={() => handleCustomTrustAdjust(u)}
-                        className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-bold hover:bg-emerald-100 disabled:opacity-50"
-                      >
-                        Điều chỉnh điểm
-                      </button>
-                      <button
-                        disabled={
-                          u.uid === user?.uid ||
-                          u.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL ||
-                          busyKey === `role-${u.uid}`
-                        }
-                        onClick={() => handleToggleUserRole(u)}
-                        className={cn(
-                          'px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 disabled:opacity-40',
-                          u.role === 'admin'
-                            ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                            : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                        )}
-                      >
-                        <ShieldCheck size={13} />
-                        {u.role === 'admin' ? 'Gỡ quyền Quản trị' : 'Cấp quyền Quản trị'}
-                      </button>
-                      <button
-                        disabled={
-                          u.uid === user?.uid ||
-                          u.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL ||
-                          busyKey === `status-${u.uid}`
-                        }
-                        onClick={() => handleToggleUserStatus(u)}
-                        className="px-3 py-1.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 inline-flex items-center gap-1 disabled:opacity-40"
-                      >
-                        {u.status === 'active' ? (
-                          <>
-                            <Lock size={13} /> Khóa TK
-                          </>
-                        ) : (
-                          <>
-                            <Unlock size={13} /> Mở khóa TK
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </td>
+      {/* TAB 3: USERS, ROLES & TRUST SCORE MANAGEMENT (ADMIN ONLY) */}
+      {isAdmin && subTab === 'users' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="bg-white border border-rose-200 rounded-2xl p-4">
+              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase bg-rose-100 text-rose-700">
+                ADMIN · Quản trị viên
+              </span>
+              <p className="text-xs text-slate-600 font-medium mt-2">{ROLE_DESCRIPTIONS.admin}</p>
+            </div>
+            <div className="bg-white border border-indigo-200 rounded-2xl p-4">
+              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase bg-indigo-100 text-indigo-700">
+                MANAGER · Quản lý kiểm duyệt
+              </span>
+              <p className="text-xs text-slate-600 font-medium mt-2">{ROLE_DESCRIPTIONS.manager}</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
+              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase bg-slate-100 text-slate-600">
+                SINH VIÊN · Thành viên
+              </span>
+              <p className="text-xs text-slate-600 font-medium mt-2">{ROLE_DESCRIPTIONS.student}</p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-3xl overflow-x-auto">
+            <table className="w-full text-left">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-100">
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Tài khoản</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Chức vụ hiện tại</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Điểm tín nhiệm</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Trạng thái</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase text-right">
+                    Phân quyền Chức vụ &amp; Xử lý vi phạm
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {usersList.map((u) => {
+                  const isRootAdmin = u.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+                  const isSelf = u.uid === user?.uid;
+                  const roleLocked = isRootAdmin || isSelf || busyKey === `role-${u.uid}`;
+
+                  return (
+                    <tr key={u.uid}>
+                      <td className="px-6 py-4">
+                        <p className="font-bold text-slate-900">
+                          {u.full_name} <span className="text-xs text-slate-400">({u.student_id_code})</span>
+                        </p>
+                        <p className="text-xs text-slate-500">{u.email}</p>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span
+                          className={cn(
+                            'px-2.5 py-1 rounded-lg text-[11px] font-black uppercase inline-block',
+                            isRootAdmin
+                              ? 'bg-rose-600 text-white'
+                              : u.role === 'admin'
+                              ? 'bg-rose-100 text-rose-700'
+                              : u.role === 'manager'
+                              ? 'bg-indigo-100 text-indigo-700'
+                              : 'bg-slate-100 text-slate-600'
+                          )}
+                        >
+                          {isRootAdmin
+                            ? 'ADMIN GỐC'
+                            : u.role === 'admin'
+                            ? 'ADMIN (Quản trị)'
+                            : u.role === 'manager'
+                            ? 'MANAGER (Quản lý)'
+                            : 'SINH VIÊN'}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span
+                          className={cn(
+                            'px-3 py-1 rounded-full text-xs font-black',
+                            u.current_trust_score >= 80
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : u.current_trust_score >= 50
+                              ? 'bg-amber-100 text-amber-700'
+                              : 'bg-red-100 text-red-700'
+                          )}
+                        >
+                          {u.current_trust_score} điểm {u.current_trust_score < 50 && '(Đã khóa Hold)'}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span
+                          className={cn(
+                            'px-2.5 py-1 rounded-lg text-[11px] font-black uppercase',
+                            u.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-100 text-red-700'
+                          )}
+                        >
+                          {u.status}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 text-right">
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {u.role === 'student' ? (
+                            <button
+                              disabled={roleLocked}
+                              onClick={() => handleChangeUserRole(u, 'manager')}
+                              className="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold hover:bg-indigo-100 inline-flex items-center gap-1 disabled:opacity-40"
+                            >
+                              <ShieldCheck size={13} /> Bổ nhiệm Manager
+                            </button>
+                          ) : (
+                            <>
+                              {u.role === 'admin' && !isRootAdmin && (
+                                <button
+                                  disabled={roleLocked}
+                                  onClick={() => handleChangeUserRole(u, 'manager')}
+                                  className="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold hover:bg-indigo-100 inline-flex items-center gap-1 disabled:opacity-40"
+                                >
+                                  <ShieldCheck size={13} /> Hạ về Manager
+                                </button>
+                              )}
+                              <button
+                                disabled={roleLocked}
+                                onClick={() => handleChangeUserRole(u, 'student')}
+                                className="px-3 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold hover:bg-amber-100 inline-flex items-center gap-1 disabled:opacity-40"
+                              >
+                                <XCircle size={13} /> Xóa quyền (về Sinh viên)
+                              </button>
+                            </>
+                          )}
+                          <button
+                            disabled={busyKey === `trust-${u.uid}`}
+                            onClick={() =>
+                              handleAdjustTrust(
+                                u,
+                                -30,
+                                'NO_SHOW',
+                                'Admin xác nhận vi phạm không đến điểm hẹn (No-show: -30 điểm)'
+                              )
+                            }
+                            className="px-3 py-1.5 bg-red-50 text-red-600 rounded-xl text-xs font-bold hover:bg-red-100 inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <AlertTriangle size={13} /> Phạt No-show (-30đ)
+                          </button>
+                          <button
+                            disabled={busyKey === `trust-${u.uid}`}
+                            onClick={() => handleCustomTrustAdjust(u)}
+                            className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-bold hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            Điều chỉnh điểm
+                          </button>
+                          <button
+                            disabled={isSelf || isRootAdmin || busyKey === `status-${u.uid}`}
+                            onClick={() => handleToggleUserStatus(u)}
+                            className="px-3 py-1.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 inline-flex items-center gap-1 disabled:opacity-40"
+                          >
+                            {u.status === 'active' ? (
+                              <>
+                                <Lock size={13} /> Khóa TK
+                              </>
+                            ) : (
+                              <>
+                                <Unlock size={13} /> Mở khóa TK
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

@@ -1,4 +1,4 @@
-export type UserRole = 'student' | 'admin';
+export type UserRole = 'student' | 'manager' | 'admin';
 export type UserStatus = 'active' | 'suspended' | 'banned';
 
 export interface UserProfile {
@@ -198,20 +198,24 @@ export const CONDITION_LABELS: Record<ConditionLevel, string> = {
 };
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'viducthanhdat3@gmail.com';
-export const BOOTSTRAP_ADMIN_EMAILS = ['viducthanhdat3@gmail.com', 'manager@gmail.com'];
-export const BOOTSTRAP_ADMIN_UIDS = ['NYd4oXIuNAgxehjclF0wvAEYlwU2'];
 
-export function isBootstrapAdminAccount(params: {
-  uid?: string | null;
-  email?: string | null;
-  emailVerified?: boolean | null;
-}): boolean {
-  const normalizedEmail = (params.email || '').trim().toLowerCase();
-  if (params.uid && BOOTSTRAP_ADMIN_UIDS.includes(params.uid)) {
-    return true;
-  }
-  return Boolean(params.emailVerified) && BOOTSTRAP_ADMIN_EMAILS.includes(normalizedEmail);
-}
+export const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Admin (Quản trị viên)',
+  manager: 'Manager (Quản lý kiểm duyệt)',
+  student: 'Sinh viên',
+};
+
+export const ROLE_SHORT_LABELS: Record<UserRole, string> = {
+  admin: 'ADMIN',
+  manager: 'MANAGER',
+  student: 'SINH VIÊN',
+};
+
+export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
+  admin: 'Toàn quyền hệ thống: Duyệt bài, Danh mục, Điểm tín nhiệm, Khóa tài khoản & Bổ nhiệm/Xóa quyền Manager.',
+  manager: 'Quản lý nội dung: Chỉ được Duyệt/Từ chối/Ẩn bài đăng và Quản lý Danh mục/Môn học/Điểm hẹn (không can thiệp tài khoản & điểm tín nhiệm).',
+  student: 'Thành viên sàn trao đổi: Đăng chia sẻ học liệu, tìm kiếm và đặt giữ chỗ 24–48h.',
+};
 
 export const CATEGORY_LABELS: Record<string, string> = {
   'giao-trinh': 'Giáo trình',
@@ -240,12 +244,14 @@ export function normalizeUserDoc(
 ): UserProfile {
   const email = raw?.email ?? fallback?.email ?? '';
   const isDefaultAdmin =
-    isBootstrapAdminAccount({
-      uid,
-      email,
-      emailVerified: fallback?.emailVerified,
-    }) ||
-    (BOOTSTRAP_ADMIN_EMAILS.includes(email.trim().toLowerCase()) && raw?.role === 'admin');
+    email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL &&
+    (raw?.role === 'admin' || Boolean(fallback?.emailVerified));
+  const resolvedRole: UserRole =
+    raw?.role === 'admin' || isDefaultAdmin
+      ? 'admin'
+      : raw?.role === 'manager'
+      ? 'manager'
+      : 'student';
   return {
     uid,
     student_id_code:
@@ -256,7 +262,7 @@ export function normalizeUserDoc(
     full_name: raw?.full_name || raw?.displayName || fallback?.displayName || 'Sinh viên',
     phone_number: raw?.phone_number ?? raw?.phoneNumber ?? fallback?.phoneNumber ?? '',
     avatar_url: raw?.avatar_url ?? raw?.photoURL ?? fallback?.photoURL ?? '',
-    role: raw?.role === 'admin' || isDefaultAdmin ? 'admin' : 'student',
+    role: resolvedRole,
     current_trust_score:
       typeof raw?.current_trust_score === 'number'
         ? raw.current_trust_score

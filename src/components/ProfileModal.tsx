@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
-import { toDateSafe, TrustHistoryEntry } from '../types/schema';
+import { ROLE_DESCRIPTIONS, ROLE_LABELS, toDateSafe, TrustHistoryEntry } from '../types/schema';
 import { X, ShieldCheck, Award, Phone, Hash, User as UserIcon, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { format } from 'date-fns';
 import { motion } from 'motion/react';
@@ -94,8 +94,23 @@ export const ProfileModal: React.FC<{ isOpen: boolean; onClose: () => void }> = 
             {profile.full_name?.[0] || 'S'}
           </div>
           <div>
-            <h2 className="text-2xl font-black text-slate-900">Hồ sơ & Sổ Điểm Tín Nhiệm</h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-2xl font-black text-slate-900">Hồ sơ & Sổ Điểm Tín Nhiệm</h2>
+              <span
+                className={cn(
+                  'px-2.5 py-1 rounded-lg text-xs font-black',
+                  profile.role === 'admin'
+                    ? 'bg-rose-100 text-rose-700'
+                    : profile.role === 'manager'
+                    ? 'bg-indigo-100 text-indigo-700'
+                    : 'bg-slate-100 text-slate-700'
+                )}
+              >
+                {ROLE_LABELS[profile.role]}
+              </span>
+            </div>
             <p className="text-sm text-slate-500 font-medium">{profile.email}</p>
+            <p className="text-xs text-slate-400 font-medium mt-0.5">{ROLE_DESCRIPTIONS[profile.role]}</p>
           </div>
         </div>
 

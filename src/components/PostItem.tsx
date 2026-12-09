@@ -296,6 +296,7 @@ export const PostItem: React.FC<{
     try {
 
       const isAdmin = profile.role === 'admin';
+      const isStaff = profile.role === 'admin' || profile.role === 'manager';
       const nowServer = serverTimestamp();
 
       const descriptionValue = isCustomDescription
@@ -403,7 +404,7 @@ export const PostItem: React.FC<{
           image_urls: nextImageUrls,
           primary_image: nextImageUrls[0] || '',
           item_status: 'available' as const,
-          moderation_status: (isAdmin ? 'approved' : 'pending') as
+          moderation_status: (isStaff ? 'approved' : 'pending') as
             'approved' | 'pending',
           reject_reason: null,
           updated_at: nowServer,

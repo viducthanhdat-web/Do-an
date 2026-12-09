@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
+import { ROLE_SHORT_LABELS } from '../types/schema';
 import { LoginModal } from './LoginModal';
 import { ProfileModal } from './ProfileModal';
 
@@ -81,7 +82,9 @@ export const Layout: React.FC<{
   ];
 
   if (profile?.role === 'admin') {
-    navigation.push({ id: 'admin', label: 'Quản trị & Duyệt bài', icon: ShieldCheck });
+    navigation.push({ id: 'admin', label: 'Quản trị hệ thống (Admin)', icon: ShieldCheck });
+  } else if (profile?.role === 'manager') {
+    navigation.push({ id: 'admin', label: 'Kiểm duyệt & Danh mục (Manager)', icon: ShieldCheck });
   }
 
   const trustScore = profile?.current_trust_score ?? 100;
@@ -173,7 +176,23 @@ export const Layout: React.FC<{
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-bold text-slate-900 truncate">{profile?.full_name || 'Sinh viên'}</p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-bold text-slate-900 truncate">{profile?.full_name || 'Sinh viên'}</p>
+                    {profile && (
+                      <span
+                        className={cn(
+                          'px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0',
+                          profile.role === 'admin'
+                            ? 'bg-rose-100 text-rose-700'
+                            : profile.role === 'manager'
+                            ? 'bg-indigo-100 text-indigo-700'
+                            : 'bg-slate-100 text-slate-600'
+                        )}
+                      >
+                        {ROLE_SHORT_LABELS[profile.role]}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <span className="text-[11px] font-bold text-slate-400 uppercase">{profile?.student_id_code}</span>
                     <span className="text-slate-300">·</span>

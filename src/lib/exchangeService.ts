@@ -671,7 +671,7 @@ export async function setUserAccountStatusByAdmin(
 
 export async function setUserRoleByAdmin(
   targetUid: string,
-  role: 'student' | 'admin'
+  role: 'student' | 'manager' | 'admin'
 ): Promise<void> {
   await updateDoc(doc(db, 'users', targetUid), {
     role,

@@ -14,7 +14,7 @@ rules_version = '2';
 //    - full_name: string (required, 1..100 chars)
 //    - phone_number: string (required, <= 30 chars)
 //    - avatar_url: string | null (optional, <= 200000 chars)
-//    - role: 'student' | 'admin' (required, immutable for non-admins)
+//    - role: 'student' | 'manager' | 'admin' (required, immutable for non-admins)
 //    - current_trust_score: int (required, 100 on create, 0..200)
 //    - status: 'active' | 'locked' | 'suspended' | 'banned' | 'disabled' (required, 'active' on create)
 //    - hold_locked_until: timestamp | string | null (optional)
@@ -151,19 +151,14 @@ service cloud.firestore {
     function isBootstrapAdminEmail() {
       return isSignedIn() &&
              'email' in request.auth.token &&
-             request.auth.token.email in ['viducthanhdat3@gmail.com', 'manager@gmail.com'] &&
+             request.auth.token.email == 'viducthanhdat3@gmail.com' &&
              request.auth.token.get('email_verified', false) == true;
-    }
-
-    function isBootstrapAdminUid() {
-      return isSignedIn() && request.auth.uid == 'NYd4oXIuNAgxehjclF0wvAEYlwU2';
     }
 
     function isAdmin() {
       return isSignedIn() && (
         ('role' in request.auth.token && request.auth.token.role == 'admin') ||
         isBootstrapAdminEmail() ||
-        isBootstrapAdminUid() ||
         isDatabaseAdmin()
       );
     }
@@ -171,6 +166,17 @@ service cloud.firestore {
     function isDatabaseAdmin() {
       let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
       return userDoc != null && userDoc.data.get('role', '') == 'admin';
+    }
+
+    function isDatabaseManager() {
+      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return userDoc != null &&
+             userDoc.data.get('role', '') == 'manager' &&
+             userDoc.data.get('status', 'active') == 'active';
+    }
+
+    function isManager() {
+      return isSignedIn() && isDatabaseManager();
     }
 
     function isActiveUser() {
@@ -261,7 +267,7 @@ service cloud.firestore {
              data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 100 &&
              data.phone_number is string && data.phone_number.size() <= 30 &&
              isOptionalNullableString(data, 'avatar_url', 200000) &&
-             data.role in ['student', 'admin'] &&
+             data.role in ['student', 'manager', 'admin'] &&
              data.current_trust_score is int && data.current_trust_score >= 0 && data.current_trust_score <= 1000 &&
              data.status in ['active', 'locked', 'suspended', 'banned', 'disabled'] &&
              (!('hold_locked_until' in data) || data.hold_locked_until == null ||
@@ -756,7 +762,7 @@ service cloud.firestore {
                     incoming().status == 'active' &&
                     incoming().get('last_trust_ref_id', null) == null &&
                     (incoming().role == 'student' ||
-                     (incoming().role == 'admin' && (isBootstrapAdminEmail() || isBootstrapAdminUid()))) &&
+                     (incoming().role == 'admin' && isBootstrapAdminEmail())) &&
                     incoming().created_at == request.time &&
                     incoming().updated_at == request.time;
 
@@ -810,7 +816,7 @@ service cloud.firestore {
 
     match /categories/{categoryId} {
       allow read: if true;
-      allow create, update: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming());
+      allow create, update: if (isManager() || isAdmin()) && isValidId(categoryId) && isValidCategory(incoming());
       allow delete: if isAdmin();
     }
 
@@ -820,7 +826,7 @@ service cloud.firestore {
 
     match /subjects/{subjectId} {
       allow read: if true;
-      allow create, update: if isAdmin() && isValidId(subjectId) && isValidSubject(incoming());
+      allow create, update: if (isManager() || isAdmin()) && isValidId(subjectId) && isValidSubject(incoming());
       allow delete: if isAdmin();
     }
 
@@ -830,7 +836,7 @@ service cloud.firestore {
 
     match /meetup_locations/{locationId} {
       allow read: if true;
-      allow create, update: if isAdmin() && isValidId(locationId) && isValidMeetupLocation(incoming());
+      allow create, update: if (isManager() || isAdmin()) && isValidId(locationId) && isValidMeetupLocation(incoming());
       allow delete: if isAdmin();
     }
 
@@ -841,6 +847,7 @@ service cloud.firestore {
     match /items/{itemId} {
       allow read: if (resource.data.moderation_status == 'approved' && resource.data.item_status != 'hidden') ||
                   (isSignedIn() && resource.data.seller_id == request.auth.uid) ||
+                  isManager() ||
                   isAdmin();
 
       allow create: if isSignedIn() &&
@@ -850,7 +857,7 @@ service cloud.firestore {
                     incoming().item_status == 'available' &&
                     incoming().get('active_hold_id', null) == null &&
                     (incoming().moderation_status == 'pending' ||
-                     (incoming().moderation_status == 'approved' && isAdmin())) &&
+                     (incoming().moderation_status == 'approved' && (isManager() || isAdmin()))) &&
                     incoming().created_at == request.time &&
                     incoming().updated_at == request.time &&
                     (isActiveUser() || isAdmin());
@@ -931,6 +938,19 @@ service cloud.firestore {
                       existing().active_hold_id.size() >= 1 &&
                       isValidHoldResolution()) ||
 
+                      // Manager moderating item while not held or completed
+                      (isManager() &&
+                       existing().item_status != 'held' &&
+                       existing().item_status != 'completed' &&
+                       incoming().seller_id == existing().seller_id &&
+                       incoming().created_at == existing().created_at &&
+                       incoming().get('active_hold_id', null) == existing().get('active_hold_id', null) &&
+                       incoming().item_status in ['available', 'hidden'] &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'moderation_status', 'item_status', 'reject_reason', 'updated_at'
+                       ]) &&
+                       incoming().updated_at == request.time) ||
+
                       // Admin (giữ nguyên)
                       isAdmin()
                     );
@@ -939,9 +959,9 @@ service cloud.firestore {
 
       // 7. Append-only Moderation Audit Logs
       match /moderation_logs/{modLogId} {
-        allow read: if isItemSeller(itemId) || isAdmin();
+        allow read: if isItemSeller(itemId) || isManager() || isAdmin();
 
-        allow create: if isAdmin() &&
+        allow create: if (isManager() || isAdmin()) &&
                       isValidId(modLogId) &&
                       isValidModerationLog(incoming()) &&
                       getAfter(/databases/$(database)/documents/items/$(itemId)) != null &&

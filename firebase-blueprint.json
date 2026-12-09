@@ -11,7 +11,7 @@
         "full_name": { "type": "string", "maxLength": 100 },
         "phone_number": { "type": "string", "maxLength": 30 },
         "avatar_url": { "type": "string" },
-        "role": { "type": "string", "enum": ["student", "admin"] },
+        "role": { "type": "string", "enum": ["student", "manager", "admin"] },
         "current_trust_score": { "type": "integer", "minimum": 0, "maximum": 200 },
         "status": { "type": "string", "enum": ["active", "locked", "suspended", "banned", "disabled"] },
         "hold_locked_until": { "type": ["string", "null"], "format": "date-time" },
