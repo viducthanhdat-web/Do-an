@@ -20,7 +20,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { BOOTSTRAP_ADMIN_EMAIL, normalizeUserDoc, UserProfile } from '../types/schema';
+import { isBootstrapAdminAccount, normalizeUserDoc, UserProfile } from '../types/schema';
 import { releaseExpiredHoldsIfAny } from './exchangeService';
 
 interface SignUpPayload {
@@ -89,8 +89,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
 
         const email = pending?.email.trim() || firebaseUser.email || '';
-        const isDefaultAdmin =
-          email === BOOTSTRAP_ADMIN_EMAIL && firebaseUser.emailVerified === true;
+        const isDefaultAdmin = isBootstrapAdminAccount({
+          uid: firebaseUser.uid,
+          email,
+          emailVerified: firebaseUser.emailVerified,
+        });
         const autoStudentId =
           pending?.studentIdCode.trim().toUpperCase() ||
           email.split('@')[0]?.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12) ||
@@ -159,7 +162,18 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         userRef,
         async (snap) => {
           if (snap.exists()) {
-            setProfile(normalizeUserDoc(firebaseUser.uid, snap.data(), firebaseUser));
+            const rawData = snap.data();
+            if (
+              rawData.role !== 'admin' &&
+              isBootstrapAdminAccount({
+                uid: firebaseUser.uid,
+                email: firebaseUser.email,
+                emailVerified: firebaseUser.emailVerified,
+              })
+            ) {
+              updateDoc(userRef, { role: 'admin', updated_at: serverTimestamp() }).catch(() => {});
+            }
+            setProfile(normalizeUserDoc(firebaseUser.uid, rawData, firebaseUser));
             setLoading(false);
           } else {
             await initializeStudentProfile(firebaseUser);

@@ -151,14 +151,19 @@ service cloud.firestore {
     function isBootstrapAdminEmail() {
       return isSignedIn() &&
              'email' in request.auth.token &&
-             request.auth.token.email == 'viducthanhdat3@gmail.com' &&
+             request.auth.token.email in ['viducthanhdat3@gmail.com', 'manager@gmail.com'] &&
              request.auth.token.get('email_verified', false) == true;
+    }
+
+    function isBootstrapAdminUid() {
+      return isSignedIn() && request.auth.uid == 'NYd4oXIuNAgxehjclF0wvAEYlwU2';
     }
 
     function isAdmin() {
       return isSignedIn() && (
         ('role' in request.auth.token && request.auth.token.role == 'admin') ||
         isBootstrapAdminEmail() ||
+        isBootstrapAdminUid() ||
         isDatabaseAdmin()
       );
     }
@@ -751,7 +756,7 @@ service cloud.firestore {
                     incoming().status == 'active' &&
                     incoming().get('last_trust_ref_id', null) == null &&
                     (incoming().role == 'student' ||
-                     (incoming().role == 'admin' && isBootstrapAdminEmail())) &&
+                     (incoming().role == 'admin' && (isBootstrapAdminEmail() || isBootstrapAdminUid()))) &&
                     incoming().created_at == request.time &&
                     incoming().updated_at == request.time;
 

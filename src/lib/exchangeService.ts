@@ -669,6 +669,16 @@ export async function setUserAccountStatusByAdmin(
   });
 }
 
+export async function setUserRoleByAdmin(
+  targetUid: string,
+  role: 'student' | 'admin'
+): Promise<void> {
+  await updateDoc(doc(db, 'users', targetUid), {
+    role,
+    updated_at: serverTimestamp(),
+  });
+}
+
 export async function toggleCatalogActiveByAdmin(
   collectionName: 'categories' | 'subjects' | 'meetup_locations',
   docId: string,

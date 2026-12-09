@@ -7,9 +7,11 @@ import {
   moderateItemWithBatch,
   seedDefaultMasterData,
   setUserAccountStatusByAdmin,
+  setUserRoleByAdmin,
   toggleCatalogActiveByAdmin,
 } from '../lib/exchangeService';
 import {
+  BOOTSTRAP_ADMIN_EMAIL,
   CATEGORY_LABELS,
   CategoryDoc,
   ItemDoc,
@@ -301,6 +303,31 @@ export const AdminDashboard: React.FC = () => {
     );
     if (reason === null || !reason.trim()) return;
     await handleAdjustTrust(targetUser, parsed, 'ADMIN_ADJUST', reason.trim());
+  };
+
+  const handleToggleUserRole = async (targetUser: UserProfile) => {
+    const nextRole = targetUser.role === 'admin' ? 'student' : 'admin';
+    const confirmMsg =
+      nextRole === 'admin'
+        ? `Cấp toàn quyền Quản trị viên (Manager/Admin) cho ${targetUser.full_name} (${targetUser.email})?`
+        : `Thu hồi quyền Quản trị viên và chuyển ${targetUser.full_name} về Sinh viên?`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setErrorMsg('');
+    setFeedbackMsg('');
+    setBusyKey(`role-${targetUser.uid}`);
+    try {
+      await setUserRoleByAdmin(targetUser.uid, nextRole);
+      setFeedbackMsg(
+        nextRole === 'admin'
+          ? `Đã cấp quyền Quản trị viên cho ${targetUser.full_name} (${targetUser.email}).`
+          : `Đã chuyển vai trò của ${targetUser.full_name} về Sinh viên.`
+      );
+    } catch (err: unknown) {
+      setErrorMsg(formatUserError(err, 'Không thể cập nhật vai trò tài khoản.'));
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const handleToggleUserStatus = async (targetUser: UserProfile) => {
@@ -644,9 +671,21 @@ export const AdminDashboard: React.FC = () => {
               {usersList.map((u) => (
                 <tr key={u.uid}>
                   <td className="px-6 py-4">
-                    <p className="font-bold text-slate-900">
-                      {u.full_name} <span className="text-xs text-slate-400">({u.student_id_code})</span>
-                    </p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="font-bold text-slate-900">
+                        {u.full_name} <span className="text-xs text-slate-400">({u.student_id_code})</span>
+                      </p>
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 rounded-md text-[10px] font-black uppercase',
+                          u.role === 'admin'
+                            ? 'bg-indigo-100 text-indigo-700'
+                            : 'bg-slate-100 text-slate-600'
+                        )}
+                      >
+                        {u.role === 'admin' ? 'Manager / Admin' : 'Student'}
+                      </span>
+                    </div>
                     <p className="text-xs text-slate-500">{u.email}</p>
                   </td>
                   <td className="px-6 py-4">
@@ -697,7 +736,28 @@ export const AdminDashboard: React.FC = () => {
                         Điều chỉnh điểm
                       </button>
                       <button
-                        disabled={u.uid === user?.uid || busyKey === `status-${u.uid}`}
+                        disabled={
+                          u.uid === user?.uid ||
+                          u.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL ||
+                          busyKey === `role-${u.uid}`
+                        }
+                        onClick={() => handleToggleUserRole(u)}
+                        className={cn(
+                          'px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 disabled:opacity-40',
+                          u.role === 'admin'
+                            ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                            : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                        )}
+                      >
+                        <ShieldCheck size={13} />
+                        {u.role === 'admin' ? 'Gỡ quyền Quản trị' : 'Cấp quyền Quản trị'}
+                      </button>
+                      <button
+                        disabled={
+                          u.uid === user?.uid ||
+                          u.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL ||
+                          busyKey === `status-${u.uid}`
+                        }
                         onClick={() => handleToggleUserStatus(u)}
                         className="px-3 py-1.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 inline-flex items-center gap-1 disabled:opacity-40"
                       >

@@ -198,6 +198,20 @@ export const CONDITION_LABELS: Record<ConditionLevel, string> = {
 };
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'viducthanhdat3@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAILS = ['viducthanhdat3@gmail.com', 'manager@gmail.com'];
+export const BOOTSTRAP_ADMIN_UIDS = ['NYd4oXIuNAgxehjclF0wvAEYlwU2'];
+
+export function isBootstrapAdminAccount(params: {
+  uid?: string | null;
+  email?: string | null;
+  emailVerified?: boolean | null;
+}): boolean {
+  const normalizedEmail = (params.email || '').trim().toLowerCase();
+  if (params.uid && BOOTSTRAP_ADMIN_UIDS.includes(params.uid)) {
+    return true;
+  }
+  return Boolean(params.emailVerified) && BOOTSTRAP_ADMIN_EMAILS.includes(normalizedEmail);
+}
 
 export const CATEGORY_LABELS: Record<string, string> = {
   'giao-trinh': 'Giáo trình',
@@ -226,8 +240,12 @@ export function normalizeUserDoc(
 ): UserProfile {
   const email = raw?.email ?? fallback?.email ?? '';
   const isDefaultAdmin =
-    email === BOOTSTRAP_ADMIN_EMAIL &&
-    (raw?.role === 'admin' || Boolean(fallback?.emailVerified));
+    isBootstrapAdminAccount({
+      uid,
+      email,
+      emailVerified: fallback?.emailVerified,
+    }) ||
+    (BOOTSTRAP_ADMIN_EMAILS.includes(email.trim().toLowerCase()) && raw?.role === 'admin');
   return {
     uid,
     student_id_code:
