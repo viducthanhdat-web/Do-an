@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
-import { validateHoldWindow } from '../src/lib/exchangeService';
+import { validateHoldWindow, validateRoleAssignment } from '../src/lib/exchangeService';
 import { toSlugVi } from '../src/lib/utils';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  hasActiveManagerAccess,
+  hasStaffAccess,
+  isRootBootstrapAdminEmail,
+  UserRole,
+  UserStatus,
+} from '../src/types/schema';
 
 type DocMap = Map<string, { version: number; data: Record<string, any> }>;
 
@@ -567,7 +575,125 @@ async function main() {
   assert.equal(toSlugVi('Sảnh Giảng Đường Đôi Nhà B'), 'sanh-giang-duong-doi-nha-b');
   console.log('[PASS] Scenario 7: Hold Expiry (< 50 lock), Clamped appliedDelta (+2 at 198->200), & toSlugVi');
 
-  console.log('\nALL 7 SCENARIOS PASSED.');
+  // Scenario 8: Admin Appointing / Revoking Manager & Role Boundary Invariants
+  assert.equal(isRootBootstrapAdminEmail('  ViDucThanhDat3@gmail.com '), true);
+  assert.equal(isRootBootstrapAdminEmail('manager@gmail.com'), false);
+
+  // 8a. Non-admin (student or manager) cannot appoint or revoke roles
+  assert.throws(
+    () =>
+      validateRoleAssignment({
+        actorRole: 'manager',
+        actorStatus: 'active',
+        actorUid: 'mgr_01',
+        targetUid: 'student_01',
+        targetEmail: 'sv01@ut.edu.vn',
+        targetStatus: 'active',
+        nextRole: 'manager',
+      }),
+    /Chỉ Quản trị viên/
+  );
+  assert.throws(
+    () =>
+      validateRoleAssignment({
+        actorRole: 'student',
+        actorStatus: 'active',
+        actorUid: 'student_02',
+        targetUid: 'student_01',
+        targetEmail: 'sv01@ut.edu.vn',
+        targetStatus: 'active',
+        nextRole: 'manager',
+      }),
+    /Chỉ Quản trị viên/
+  );
+
+  // 8b. Admin cannot change own role or demote Root Bootstrap Admin
+  assert.throws(
+    () =>
+      validateRoleAssignment({
+        actorRole: 'admin',
+        actorStatus: 'active',
+        actorUid: 'admin_root',
+        targetUid: 'admin_root',
+        targetEmail: BOOTSTRAP_ADMIN_EMAIL,
+        targetStatus: 'active',
+        nextRole: 'student',
+      }),
+    /chính mình/
+  );
+  assert.throws(
+    () =>
+      validateRoleAssignment({
+        actorRole: 'admin',
+        actorStatus: 'active',
+        actorUid: 'admin_02',
+        targetUid: 'admin_root',
+        targetEmail: BOOTSTRAP_ADMIN_EMAIL,
+        targetStatus: 'active',
+        nextRole: 'manager',
+      }),
+    /Admin gốc/
+  );
+
+  // 8c. Admin cannot appoint a suspended/banned account as Manager
+  assert.throws(
+    () =>
+      validateRoleAssignment({
+        actorRole: 'admin',
+        actorStatus: 'active',
+        actorUid: 'admin_root',
+        targetUid: 'student_suspended',
+        targetEmail: 'locked@ut.edu.vn',
+        targetStatus: 'suspended',
+        nextRole: 'manager',
+      }),
+    /tạm khóa/
+  );
+
+  // 8d. Valid appointment -> active Manager access -> auto-revoke on suspension / explicit revocation
+  const candidate: { role: UserRole; status: UserStatus } = { role: 'student', status: 'active' };
+  assert.equal(hasActiveManagerAccess(candidate), false);
+  assert.equal(hasStaffAccess(candidate), false);
+
+  assert.doesNotThrow(() =>
+    validateRoleAssignment({
+      actorRole: 'admin',
+      actorStatus: 'active',
+      actorUid: 'admin_root',
+      targetUid: 'student_01',
+      targetEmail: 'manager@gmail.com',
+      targetStatus: candidate.status,
+      nextRole: 'manager',
+    })
+  );
+  candidate.role = 'manager';
+  assert.equal(hasActiveManagerAccess(candidate), true);
+  assert.equal(hasStaffAccess(candidate), true);
+
+  // If account becomes suspended, Manager access must immediately be false
+  candidate.status = 'suspended';
+  assert.equal(hasActiveManagerAccess(candidate), false);
+  assert.equal(hasStaffAccess(candidate), false);
+
+  // Explicit revocation back to student
+  candidate.status = 'active';
+  assert.doesNotThrow(() =>
+    validateRoleAssignment({
+      actorRole: 'admin',
+      actorStatus: 'active',
+      actorUid: 'admin_root',
+      targetUid: 'student_01',
+      targetEmail: 'manager@gmail.com',
+      targetStatus: candidate.status,
+      nextRole: 'student',
+    })
+  );
+  candidate.role = 'student';
+  assert.equal(hasActiveManagerAccess(candidate), false);
+  assert.equal(hasStaffAccess(candidate), false);
+  console.log('[PASS] Scenario 8: Admin Appoints/Revokes Manager, Root Admin Protection & Active-Status Invariants');
+
+  console.log('\nALL 8 SCENARIOS PASSED.');
 }
 
 main().catch((err) => {

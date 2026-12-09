@@ -199,6 +199,25 @@ export const CONDITION_LABELS: Record<ConditionLevel, string> = {
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'viducthanhdat3@gmail.com';
 
+export function isRootBootstrapAdminEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+}
+
+export function hasActiveManagerAccess(
+  profile?: Pick<UserProfile, 'role' | 'status'> | null
+): boolean {
+  return Boolean(profile && profile.role === 'manager' && profile.status === 'active');
+}
+
+export function hasStaffAccess(
+  profile?: Pick<UserProfile, 'role' | 'status'> | null
+): boolean {
+  return Boolean(
+    profile &&
+      ((profile.role === 'admin' && profile.status === 'active') || hasActiveManagerAccess(profile))
+  );
+}
+
 export const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'Admin (Quản trị viên)',
   manager: 'Manager (Quản lý kiểm duyệt)',

@@ -20,9 +20,11 @@ import {
   DEFAULT_MEETUP_LOCATIONS,
   DEFAULT_SUBJECTS,
   HoldDoc,
+  isRootBootstrapAdminEmail,
   toDateSafe,
   TrustEventType,
   UserProfile,
+  UserRole,
 } from '../types/schema';
 
 export interface CreateHoldInput {
@@ -617,65 +619,177 @@ export async function releaseExpiredHoldsIfAny(): Promise<number> {
   }
 }
 
+export function validateRoleAssignment(params: {
+  actorRole: UserRole;
+  actorStatus?: string;
+  actorUid: string;
+  targetUid: string;
+  targetEmail: string;
+  targetStatus: string;
+  nextRole: UserRole;
+}): void {
+  const { actorRole, actorStatus = 'active', actorUid, targetUid, targetEmail, targetStatus, nextRole } =
+    params;
+  if (actorRole !== 'admin' || actorStatus !== 'active') {
+    throw new Error('Chỉ Quản trị viên (Admin) đang hoạt động mới có quyền bổ nhiệm hoặc xóa quyền Manager.');
+  }
+  if (actorUid === targetUid) {
+    throw new Error('Bạn không thể tự thay đổi chức vụ của chính mình.');
+  }
+  if (isRootBootstrapAdminEmail(targetEmail)) {
+    throw new Error('Không thể thay đổi hoặc xóa quyền của Admin gốc hệ thống.');
+  }
+  if (!['student', 'manager', 'admin'].includes(nextRole)) {
+    throw new Error('Chức vụ được chọn không hợp lệ.');
+  }
+  if (nextRole !== 'student' && targetStatus !== 'active') {
+    throw new Error(
+      'Tài khoản này đang bị tạm khóa nên không thể bổ nhiệm làm Manager/Admin. Hãy mở khóa tài khoản trước.'
+    );
+  }
+}
+
 export async function moderateItemWithBatch(
   itemId: string,
   adminUid: string,
   action: 'approve' | 'reject' | 'hide',
   reason: string
 ): Promise<void> {
-  const batch = writeBatch(db);
   const itemRef = doc(db, 'items', itemId);
   const logRef = doc(collection(db, 'items', itemId, 'moderation_logs'));
-  const nowServer = serverTimestamp();
+  const cleanReason = reason.trim().slice(0, 500);
 
-  if (action === 'approve') {
-    batch.update(itemRef, {
-      moderation_status: 'approved',
-      item_status: 'available',
-      reject_reason: null,
-      updated_at: nowServer,
-    });
-  } else if (action === 'reject') {
-    batch.update(itemRef, {
-      moderation_status: 'rejected',
-      reject_reason: reason.trim() || 'Không đạt tiêu chuẩn kiểm duyệt nội dung trường học',
-      updated_at: nowServer,
-    });
-  } else {
-    batch.update(itemRef, {
-      item_status: 'hidden',
-      reject_reason: reason.trim() || 'Đã ẩn bởi Quản trị viên',
-      updated_at: nowServer,
-    });
-  }
+  await runTransaction(db, async (tx) => {
+    const itemSnap = await tx.get(itemRef);
+    if (!itemSnap.exists()) {
+      throw new Error('Bài đăng không còn tồn tại trên hệ thống.');
+    }
+    const itemData = itemSnap.data();
+    if (itemData.item_status === 'held' || itemData.item_status === 'completed') {
+      throw new Error(
+        'Không thể thay đổi kiểm duyệt khi vật phẩm đang được sinh viên giữ chỗ hoặc đã trao đổi hoàn tất.'
+      );
+    }
 
-  batch.set(logRef, {
-    admin_id: adminUid,
-    action,
-    reason: reason.trim(),
-    created_at: nowServer,
+    const nowServer = serverTimestamp();
+    if (action === 'approve') {
+      tx.update(itemRef, {
+        moderation_status: 'approved',
+        item_status: 'available',
+        reject_reason: null,
+        updated_at: nowServer,
+      });
+    } else if (action === 'reject') {
+      tx.update(itemRef, {
+        moderation_status: 'rejected',
+        reject_reason: cleanReason || 'Không đạt tiêu chuẩn kiểm duyệt nội dung trường học',
+        updated_at: nowServer,
+      });
+    } else {
+      tx.update(itemRef, {
+        item_status: 'hidden',
+        reject_reason: cleanReason || 'Đã ẩn bởi Ban kiểm duyệt',
+        updated_at: nowServer,
+      });
+    }
+
+    tx.set(logRef, {
+      admin_id: adminUid,
+      action,
+      reason: cleanReason,
+      created_at: nowServer,
+    });
   });
-
-  await batch.commit();
 }
 
 export async function setUserAccountStatusByAdmin(
   targetUid: string,
-  status: 'active' | 'suspended' | 'banned'
+  status: 'active' | 'suspended' | 'banned',
+  actorUid?: string
 ): Promise<void> {
-  await updateDoc(doc(db, 'users', targetUid), {
-    status,
-    updated_at: serverTimestamp(),
+  const targetRef = doc(db, 'users', targetUid);
+
+  await runTransaction(db, async (tx) => {
+    const targetSnap = await tx.get(targetRef);
+    if (!targetSnap.exists()) {
+      throw new Error('Không tìm thấy hồ sơ người dùng trên Firestore.');
+    }
+    const raw = targetSnap.data();
+    if (actorUid && actorUid === targetUid) {
+      throw new Error('Bạn không thể tự khóa tài khoản của chính mình.');
+    }
+    if (isRootBootstrapAdminEmail(raw.email)) {
+      throw new Error('Không thể khóa tài khoản Admin gốc của hệ thống.');
+    }
+
+    const patch: Record<string, unknown> = {
+      status,
+      updated_at: serverTimestamp(),
+    };
+    // Nếu khóa tài khoản đang giữ chức vụ Manager thì tự động thu hồi về Sinh viên để đảm bảo toàn vẹn
+    if (status !== 'active' && raw.role === 'manager') {
+      patch.role = 'student';
+    }
+    tx.update(targetRef, patch);
   });
 }
 
 export async function setUserRoleByAdmin(
   targetUid: string,
-  role: 'student' | 'manager' | 'admin'
+  role: UserRole,
+  actorUid?: string
 ): Promise<void> {
-  await updateDoc(doc(db, 'users', targetUid), {
-    role,
-    updated_at: serverTimestamp(),
+  const targetRef = doc(db, 'users', targetUid);
+
+  await runTransaction(db, async (tx) => {
+    const targetSnap = await tx.get(targetRef);
+    if (!targetSnap.exists()) {
+      throw new Error(
+        'Không tìm thấy hồ sơ người dùng trên Firestore (tài khoản cần đăng nhập ít nhất 1 lần để khởi tạo hồ sơ).'
+      );
+    }
+
+    const raw = targetSnap.data();
+    const targetEmail = typeof raw.email === 'string' ? raw.email : '';
+    const targetStatus = typeof raw.status === 'string' ? raw.status : 'active';
+
+    validateRoleAssignment({
+      actorRole: 'admin',
+      actorStatus: 'active',
+      actorUid: actorUid || '',
+      targetUid,
+      targetEmail,
+      targetStatus,
+      nextRole: role,
+    });
+
+    const nowServer = serverTimestamp();
+    const repairPatch: Record<string, unknown> = {
+      role,
+      updated_at: nowServer,
+    };
+
+    if (typeof raw.student_id_code !== 'string') {
+      repairPatch.student_id_code =
+        targetEmail.split('@')[0]?.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12) || 'SV00000';
+    }
+    if (typeof raw.full_name !== 'string' || !raw.full_name.trim()) {
+      repairPatch.full_name = 'Sinh viên';
+    }
+    if (typeof raw.phone_number !== 'string') {
+      repairPatch.phone_number = '';
+    }
+    if (typeof raw.current_trust_score !== 'number') {
+      repairPatch.current_trust_score = 100;
+    }
+    if (typeof raw.status !== 'string') {
+      repairPatch.status = 'active';
+    }
+    if (!raw.created_at) {
+      repairPatch.created_at = nowServer;
+    }
+
+    tx.update(targetRef, repairPatch);
   });
 }
 

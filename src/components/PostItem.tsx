@@ -6,6 +6,7 @@ import { formatUserError, logFirestoreError, OperationType } from '../lib/utils'
 import {
   ConditionLevel,
   DEFAULT_SUBJECTS,
+  hasStaffAccess,
   ItemDoc,
   ItemType,
   SubjectDoc,
@@ -295,8 +296,8 @@ export const PostItem: React.FC<{
     setLoading(true);
     try {
 
-      const isAdmin = profile.role === 'admin';
-      const isStaff = profile.role === 'admin' || profile.role === 'manager';
+      const isAdmin = profile.role === 'admin' && profile.status === 'active';
+      const isStaff = hasStaffAccess(profile);
       const nowServer = serverTimestamp();
 
       const descriptionValue = isCustomDescription

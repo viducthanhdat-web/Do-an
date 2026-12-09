@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FirebaseProvider, useAuth } from './lib/FirebaseProvider';
 import { Layout } from './components/Layout';
 import { Marketplace } from './components/Marketplace';
@@ -8,7 +8,7 @@ import { MyHolds } from './components/MyHolds';
 import { MyItems } from './components/MyItems';
 import { AdminDashboard } from './components/AdminDashboard';
 import { Messages } from './components/Messages';
-import { ItemDoc } from './types/schema';
+import { hasStaffAccess, ItemDoc } from './types/schema';
 import { AnimatePresence } from 'motion/react';
 
 function AppContent() {
@@ -16,7 +16,14 @@ function AppContent() {
   const [selectedItem, setSelectedItem] = useState<ItemDoc | null>(null);
   const [editingItem, setEditingItem] = useState<ItemDoc | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
-  const { loading } = useAuth();
+  const { profile, loading } = useAuth();
+  const canAccessStaffPanel = hasStaffAccess(profile);
+
+  useEffect(() => {
+    if (!loading && activeTab === 'admin' && !canAccessStaffPanel) {
+      setActiveTab('marketplace');
+    }
+  }, [loading, activeTab, canAccessStaffPanel]);
 
   const handleSetActiveTab = (tab: string) => {
     if (tab !== 'post' || activeTab !== 'post') {

@@ -165,7 +165,9 @@ service cloud.firestore {
 
     function isDatabaseAdmin() {
       let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
-      return userDoc != null && userDoc.data.get('role', '') == 'admin';
+      return userDoc != null &&
+             userDoc.data.get('role', '') == 'admin' &&
+             userDoc.data.get('status', 'active') == 'active';
     }
 
     function isDatabaseManager() {
@@ -177,6 +179,21 @@ service cloud.firestore {
 
     function isManager() {
       return isSignedIn() && isDatabaseManager();
+    }
+
+    function isDatabaseStaff() {
+      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return userDoc != null &&
+             userDoc.data.get('status', 'active') == 'active' &&
+             userDoc.data.get('role', '') in ['manager', 'admin'];
+    }
+
+    function isStaff() {
+      return isSignedIn() && (
+        ('role' in request.auth.token && request.auth.token.role == 'admin') ||
+        isBootstrapAdminEmail() ||
+        isDatabaseStaff()
+      );
     }
 
     function isActiveUser() {
@@ -270,6 +287,7 @@ service cloud.firestore {
              data.role in ['student', 'manager', 'admin'] &&
              data.current_trust_score is int && data.current_trust_score >= 0 && data.current_trust_score <= 1000 &&
              data.status in ['active', 'locked', 'suspended', 'banned', 'disabled'] &&
+             (data.role != 'manager' || data.status == 'active') &&
              (!('hold_locked_until' in data) || data.hold_locked_until == null ||
               data.hold_locked_until is timestamp ||
               (data.hold_locked_until is string && data.hold_locked_until.size() <= 64)) &&
@@ -782,10 +800,12 @@ service cloud.firestore {
                        ]) &&
                        incoming().updated_at == request.time &&
                        isValidControlledTrustUpdate(userId)) ||
-                      isAdmin()
+                      (isAdmin() &&
+                       (existing().email != 'viducthanhdat3@gmail.com' ||
+                        (incoming().role == 'admin' && incoming().status == 'active' && incoming().email == existing().email)))
                     );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && existing().email != 'viducthanhdat3@gmail.com';
 
       // 2. Append-only Immutable Trust Score Ledger
       match /trust_history/{logId} {
@@ -816,7 +836,7 @@ service cloud.firestore {
 
     match /categories/{categoryId} {
       allow read: if true;
-      allow create, update: if (isManager() || isAdmin()) && isValidId(categoryId) && isValidCategory(incoming());
+      allow create, update: if isStaff() && isValidId(categoryId) && isValidCategory(incoming());
       allow delete: if isAdmin();
     }
 
@@ -826,7 +846,7 @@ service cloud.firestore {
 
     match /subjects/{subjectId} {
       allow read: if true;
-      allow create, update: if (isManager() || isAdmin()) && isValidId(subjectId) && isValidSubject(incoming());
+      allow create, update: if isStaff() && isValidId(subjectId) && isValidSubject(incoming());
       allow delete: if isAdmin();
     }
 
@@ -836,7 +856,7 @@ service cloud.firestore {
 
     match /meetup_locations/{locationId} {
       allow read: if true;
-      allow create, update: if (isManager() || isAdmin()) && isValidId(locationId) && isValidMeetupLocation(incoming());
+      allow create, update: if isStaff() && isValidId(locationId) && isValidMeetupLocation(incoming());
       allow delete: if isAdmin();
     }
 
@@ -847,8 +867,7 @@ service cloud.firestore {
     match /items/{itemId} {
       allow read: if (resource.data.moderation_status == 'approved' && resource.data.item_status != 'hidden') ||
                   (isSignedIn() && resource.data.seller_id == request.auth.uid) ||
-                  isManager() ||
-                  isAdmin();
+                  isStaff();
 
       allow create: if isSignedIn() &&
                     isValidId(itemId) &&
@@ -857,7 +876,7 @@ service cloud.firestore {
                     incoming().item_status == 'available' &&
                     incoming().get('active_hold_id', null) == null &&
                     (incoming().moderation_status == 'pending' ||
-                     (incoming().moderation_status == 'approved' && (isManager() || isAdmin()))) &&
+                     (incoming().moderation_status == 'approved' && isStaff())) &&
                     incoming().created_at == request.time &&
                     incoming().updated_at == request.time &&
                     (isActiveUser() || isAdmin());
@@ -959,9 +978,9 @@ service cloud.firestore {
 
       // 7. Append-only Moderation Audit Logs
       match /moderation_logs/{modLogId} {
-        allow read: if isItemSeller(itemId) || isManager() || isAdmin();
+        allow read: if isItemSeller(itemId) || isStaff();
 
-        allow create: if (isManager() || isAdmin()) &&
+        allow create: if isStaff() &&
                       isValidId(modLogId) &&
                       isValidModerationLog(incoming()) &&
                       getAfter(/databases/$(database)/documents/items/$(itemId)) != null &&

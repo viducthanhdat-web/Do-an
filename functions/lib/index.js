@@ -159,11 +159,12 @@ exports.createHoldOrder = (0, https_1.onCall)(async (request) => {
     });
 });
 /**
- * FR-06, FR-07 & NFR-03: Cronjob quét mỗi 5 phút tự động mở khóa Hold quá hạn 24-48h,
- * đồng bộ trạng thái Meetup, tính chính xác balance_after và khóa quyền giữ chỗ nếu điểm < 50.
+ * FR-06, FR-07 & NFR-03: Cronjob quét mỗi 5 phút tự động mở khóa sách quá hạn 24-48h,
+ * trừ 10 điểm Requester và tự động khóa quyền giữ chỗ nếu điểm < 50.
  */
 exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes", async () => {
     const now = firestore_1.Timestamp.now();
+    // 1. Quét các đơn Hold đang active nhưng đã quá thời hạn
     const expiredQuery = await db
         .collection("holds")
         .where("hold_status", "==", "active")
@@ -172,6 +173,7 @@ exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes"
         .get();
     if (expiredQuery.empty)
         return;
+    // 2. Xử lý từng đơn trong Firestore runTransaction độc lập (chống deadlock)
     for (const holdDoc of expiredQuery.docs) {
         await db.runTransaction(async (tx) => {
             const freshHold = await tx.get(holdDoc.ref);
@@ -180,27 +182,29 @@ exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes"
             const holdData = freshHold.data();
             const itemRef = db.collection("items").doc(holdData.item_id);
             const requesterRef = db.collection("users").doc(holdData.requester_id);
-            const meetupId = typeof holdData.meetup_summary?.meetup_id === "string" && holdData.meetup_summary.meetup_id
-                ? holdData.meetup_summary.meetup_id
-                : holdDoc.id;
+            const meetupId = holdData.meetup_summary?.meetup_id || holdDoc.id;
             const meetupRef = db.collection("meetups").doc(meetupId);
-            // Read all documents before any writes in Firestore transactions
+            // Đọc toàn bộ trước khi ghi (Bắt buộc trong Firestore Transaction)
             const [itemSnap, requesterSnap, meetupSnap] = await Promise.all([
                 tx.get(itemRef),
                 tx.get(requesterRef),
                 tx.get(meetupRef),
             ]);
+            // Tính điểm kẹp biên [0, 200]
             const currentScore = requesterSnap.data()?.current_trust_score ?? 100;
             const newBalance = Math.max(0, Math.min(200, currentScore - 10));
             const appliedDelta = newBalance - currentScore;
+            // Tự động phạt khóa nhận sách 7 ngày nếu điểm < 50
             const holdLockedUntil = newBalance < 50
                 ? firestore_1.Timestamp.fromMillis(now.toMillis() + 7 * 24 * 3600 * 1000)
                 : requesterSnap.data()?.hold_locked_until ?? null;
+            // BƯỚC 1: Đổi trạng thái Hold thành expired
             tx.update(holdDoc.ref, {
                 hold_status: "expired",
                 cancel_reason: "Quá hạn giữ chỗ 24-48h",
                 updated_at: now,
             });
+            // BƯỚC 2: Mở khóa sách, đưa về 'available' để bạn khác có thể lấy
             if (itemSnap.exists && itemSnap.data()?.active_hold_id === holdDoc.id) {
                 tx.update(itemRef, {
                     item_status: "available",
@@ -208,12 +212,14 @@ exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes"
                     updated_at: now,
                 });
             }
+            // BƯỚC 3: Hủy cuộc hẹn meetup
             if (meetupSnap.exists) {
                 tx.update(meetupRef, {
                     status: "cancelled",
                     updated_at: now,
                 });
             }
+            // BƯỚC 4: Trừ điểm và khóa quyền sinh viên vi phạm
             if (requesterSnap.exists) {
                 tx.update(requesterRef, {
                     current_trust_score: newBalance,
@@ -221,6 +227,7 @@ exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes"
                     last_trust_ref_id: holdDoc.id,
                     updated_at: now,
                 });
+                // BƯỚC 5: Ghi sổ cái bất biến chống phát lại (Idempotent Ledger)
                 const trustLogRef = requesterRef
                     .collection("trust_history")
                     .doc(`EXPIRED_HOLD_${holdDoc.id}`);

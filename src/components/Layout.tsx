@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
-import { ROLE_SHORT_LABELS } from '../types/schema';
+import { hasActiveManagerAccess, ROLE_SHORT_LABELS } from '../types/schema';
 import { LoginModal } from './LoginModal';
 import { ProfileModal } from './ProfileModal';
 
@@ -81,9 +81,9 @@ export const Layout: React.FC<{
     { id: 'my-holds', label: 'Lịch hẹn & Giao dịch', icon: History },
   ];
 
-  if (profile?.role === 'admin') {
+  if (profile?.role === 'admin' && profile?.status === 'active') {
     navigation.push({ id: 'admin', label: 'Quản trị hệ thống (Admin)', icon: ShieldCheck });
-  } else if (profile?.role === 'manager') {
+  } else if (hasActiveManagerAccess(profile)) {
     navigation.push({ id: 'admin', label: 'Kiểm duyệt & Danh mục (Manager)', icon: ShieldCheck });
   }
 

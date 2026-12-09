@@ -11,9 +11,11 @@ import {
   toggleCatalogActiveByAdmin,
 } from '../lib/exchangeService';
 import {
-  BOOTSTRAP_ADMIN_EMAIL,
   CATEGORY_LABELS,
   CategoryDoc,
+  hasActiveManagerAccess,
+  hasStaffAccess,
+  isRootBootstrapAdminEmail,
   ItemDoc,
   MeetupLocationDoc,
   normalizeItemDoc,
@@ -54,6 +56,7 @@ export const AdminDashboard: React.FC = () => {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState('');
+  const [userSearch, setUserSearch] = useState('');
 
   // Add Subject Form
   const [subCode, setSubCode] = useState('');
@@ -65,9 +68,15 @@ export const AdminDashboard: React.FC = () => {
   const [campus, setCampus] = useState('Khuôn viên chính');
   const [landmark, setLandmark] = useState('');
 
-  const isAdmin = profile?.role === 'admin';
-  const isManager = profile?.role === 'manager';
-  const isStaff = isAdmin || isManager;
+  const isAdmin = Boolean(profile && profile.role === 'admin' && profile.status === 'active');
+  const isManager = hasActiveManagerAccess(profile);
+  const isStaff = hasStaffAccess(profile);
+
+  useEffect(() => {
+    if (!isAdmin && subTab === 'users') {
+      setSubTab('moderation');
+    }
+  }, [isAdmin, subTab]);
 
   useEffect(() => {
     if (!isStaff) return;
@@ -130,6 +139,17 @@ export const AdminDashboard: React.FC = () => {
         (snap) => {
           const list: UserProfile[] = [];
           snap.forEach((d) => list.push(normalizeUserDoc(d.id, d.data())));
+          const rolePriority = (u: UserProfile): number => {
+            if (isRootBootstrapAdminEmail(u.email)) return 0;
+            if (u.role === 'admin') return 1;
+            if (u.role === 'manager') return 2;
+            return 3;
+          };
+          list.sort((a, b) => {
+            const diff = rolePriority(a) - rolePriority(b);
+            if (diff !== 0) return diff;
+            return (a.full_name || a.email).localeCompare(b.full_name || b.email, 'vi');
+          });
           setUsersList(list);
         },
         (err) => {
@@ -137,6 +157,8 @@ export const AdminDashboard: React.FC = () => {
           setErrorMsg(formatUserError(err, 'Không thể tải danh sách sinh viên.'));
         }
       );
+    } else {
+      setUsersList([]);
     }
 
     return () => {
@@ -316,7 +338,7 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleChangeUserRole = async (targetUser: UserProfile, nextRole: UserRole) => {
-    if (targetUser.role === nextRole) return;
+    if (!user || targetUser.role === nextRole) return;
     const confirmMsg =
       nextRole === 'student'
         ? `Xóa quyền quản lý/quản trị của ${targetUser.full_name} (${targetUser.email}) và chuyển về chức vụ Sinh viên?`
@@ -329,24 +351,41 @@ export const AdminDashboard: React.FC = () => {
     setFeedbackMsg('');
     setBusyKey(`role-${targetUser.uid}`);
     try {
-      await setUserRoleByAdmin(targetUser.uid, nextRole);
+      await setUserRoleByAdmin(targetUser.uid, nextRole, user.uid);
       setFeedbackMsg(
         nextRole === 'student'
           ? `Đã xóa quyền của ${targetUser.full_name} (${targetUser.email}) — hiện là Sinh viên.`
           : `Đã cập nhật chức vụ của ${targetUser.full_name} (${targetUser.email}) thành ${ROLE_LABELS[nextRole]}.`
       );
     } catch (err: unknown) {
-      setErrorMsg(formatUserError(err, 'Không thể cập nhật chức vụ tài khoản.'));
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (
+        nextRole === 'manager' &&
+        (code === 'permission-denied' ||
+          (err instanceof Error && err.message.includes('Missing or insufficient permissions')))
+      ) {
+        setErrorMsg(
+          'Firestore từ chối lưu chức vụ "manager" (permission-denied). Nguyên nhân: bộ quy tắc firestore.rules mới trên project santraodoi chưa được deploy. Hãy chạy: firebase deploy --only firestore:rules --project santraodoi'
+        );
+      } else {
+        setErrorMsg(formatUserError(err, 'Không thể cập nhật chức vụ tài khoản.'));
+      }
     } finally {
       setBusyKey(null);
     }
   };
 
   const handleToggleUserStatus = async (targetUser: UserProfile) => {
+    if (!user) return;
     const nextStatus = targetUser.status === 'active' ? 'suspended' : 'active';
     const confirmMsg =
       nextStatus === 'suspended'
-        ? `Tạm khóa tài khoản của ${targetUser.full_name}?`
+        ? targetUser.role === 'manager'
+          ? `Tạm khóa tài khoản của ${targetUser.full_name}? (Quyền Manager cũng sẽ tự động bị thu hồi về Sinh viên)`
+          : `Tạm khóa tài khoản của ${targetUser.full_name}?`
         : `Mở khóa lại tài khoản cho ${targetUser.full_name}?`;
     if (!window.confirm(confirmMsg)) return;
 
@@ -354,9 +393,11 @@ export const AdminDashboard: React.FC = () => {
     setFeedbackMsg('');
     setBusyKey(`status-${targetUser.uid}`);
     try {
-      await setUserAccountStatusByAdmin(targetUser.uid, nextStatus);
+      await setUserAccountStatusByAdmin(targetUser.uid, nextStatus, user.uid);
       setFeedbackMsg(
-        `Đã chuyển trạng thái tài khoản ${targetUser.full_name} sang "${nextStatus}".`
+        nextStatus === 'suspended' && targetUser.role === 'manager'
+          ? `Đã tạm khóa tài khoản ${targetUser.full_name} và thu hồi quyền Manager về Sinh viên.`
+          : `Đã chuyển trạng thái tài khoản ${targetUser.full_name} sang "${nextStatus}".`
       );
     } catch (err: unknown) {
       setErrorMsg(formatUserError(err, 'Không thể cập nhật trạng thái tài khoản.'));
@@ -484,33 +525,41 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {(item.moderation_status !== 'approved' || item.item_status === 'hidden') &&
-                    item.item_status !== 'completed' && (
-                      <button
-                        disabled={busyKey === `mod-${item.id}`}
-                        onClick={() => handleModerate(item, 'approve')}
-                        className="px-4 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        <CheckCircle2 size={15} /> Duyệt đăng
-                      </button>
-                    )}
-                  {item.moderation_status !== 'rejected' && item.item_status !== 'completed' && (
-                    <button
-                      disabled={busyKey === `mod-${item.id}`}
-                      onClick={() => handleModerate(item, 'reject')}
-                      className="px-4 py-2.5 bg-red-50 text-red-600 rounded-xl text-xs font-bold hover:bg-red-100 flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <XCircle size={15} /> Từ chối
-                    </button>
-                  )}
-                  {item.moderation_status === 'approved' && item.item_status === 'available' && (
-                    <button
-                      disabled={busyKey === `mod-${item.id}`}
-                      onClick={() => handleModerate(item, 'hide')}
-                      className="px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <EyeOff size={15} /> Ẩn bài
-                    </button>
+                  {item.item_status === 'held' ? (
+                    <span className="px-3.5 py-2 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold">
+                      Đang được sinh viên giữ chỗ (khóa kiểm duyệt)
+                    </span>
+                  ) : (
+                    <>
+                      {(item.moderation_status !== 'approved' || item.item_status === 'hidden') &&
+                        item.item_status !== 'completed' && (
+                          <button
+                            disabled={busyKey === `mod-${item.id}`}
+                            onClick={() => handleModerate(item, 'approve')}
+                            className="px-4 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <CheckCircle2 size={15} /> Duyệt đăng
+                          </button>
+                        )}
+                      {item.moderation_status !== 'rejected' && item.item_status !== 'completed' && (
+                        <button
+                          disabled={busyKey === `mod-${item.id}`}
+                          onClick={() => handleModerate(item, 'reject')}
+                          className="px-4 py-2.5 bg-red-50 text-red-600 rounded-xl text-xs font-bold hover:bg-red-100 flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <XCircle size={15} /> Từ chối
+                        </button>
+                      )}
+                      {item.moderation_status === 'approved' && item.item_status === 'available' && (
+                        <button
+                          disabled={busyKey === `mod-${item.id}`}
+                          onClick={() => handleModerate(item, 'hide')}
+                          className="px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <EyeOff size={15} /> Ẩn bài
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -701,6 +750,27 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </div>
 
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+              <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700">
+                Admin: {usersList.filter((u) => u.role === 'admin').length}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-700">
+                Manager: {usersList.filter((u) => u.role === 'manager').length}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
+                Sinh viên: {usersList.filter((u) => u.role === 'student').length}
+              </span>
+            </div>
+            <input
+              type="text"
+              value={userSearch}
+              onChange={(e) => setUserSearch(e.target.value)}
+              placeholder="Tìm theo tên, MSSV hoặc email..."
+              className="w-full sm:w-72 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-slate-900"
+            />
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-3xl overflow-x-auto">
             <table className="w-full text-left">
               <thead>
@@ -715,10 +785,21 @@ export const AdminDashboard: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {usersList.map((u) => {
-                  const isRootAdmin = u.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+                {usersList
+                  .filter((u) => {
+                    const q = userSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      u.full_name.toLowerCase().includes(q) ||
+                      u.email.toLowerCase().includes(q) ||
+                      u.student_id_code.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((u) => {
+                  const isRootAdmin = isRootBootstrapAdminEmail(u.email);
                   const isSelf = u.uid === user?.uid;
                   const roleLocked = isRootAdmin || isSelf || busyKey === `role-${u.uid}`;
+                  const cannotPromoteSuspended = u.status !== 'active';
 
                   return (
                     <tr key={u.uid}>
@@ -778,9 +859,14 @@ export const AdminDashboard: React.FC = () => {
                         <div className="flex flex-wrap justify-end gap-2">
                           {u.role === 'student' ? (
                             <button
-                              disabled={roleLocked}
+                              disabled={roleLocked || cannotPromoteSuspended}
+                              title={
+                                cannotPromoteSuspended
+                                  ? 'Mở khóa tài khoản trước khi bổ nhiệm làm Manager'
+                                  : 'Bổ nhiệm làm Quản lý kiểm duyệt bài đăng & danh mục'
+                              }
                               onClick={() => handleChangeUserRole(u, 'manager')}
-                              className="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold hover:bg-indigo-100 inline-flex items-center gap-1 disabled:opacity-40"
+                              className="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold hover:bg-indigo-100 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <ShieldCheck size={13} /> Bổ nhiệm Manager
                             </button>
@@ -788,7 +874,7 @@ export const AdminDashboard: React.FC = () => {
                             <>
                               {u.role === 'admin' && !isRootAdmin && (
                                 <button
-                                  disabled={roleLocked}
+                                  disabled={roleLocked || cannotPromoteSuspended}
                                   onClick={() => handleChangeUserRole(u, 'manager')}
                                   className="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold hover:bg-indigo-100 inline-flex items-center gap-1 disabled:opacity-40"
                                 >
