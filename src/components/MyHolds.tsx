@@ -8,7 +8,9 @@ import {
   completeHoldWithTransaction,
   confirmBuyerReceivedWithTransaction,
   confirmHoldMeetupWithTransaction,
+  proposeHoldPriceChangeWithTransaction,
   releaseExpiredHoldsIfAny,
+  respondToHoldPriceChangeWithTransaction,
   rescheduleHoldMeetupWithTransaction,
 } from '../lib/exchangeService';
 import {
@@ -60,7 +62,8 @@ function getMeetupStatusLabel(status?: MeetupStatus): { text: string; className:
 }
 
 export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ onOpenChat }) => {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
+  const [holdView, setHoldView] = useState<'active' | 'history'>('active');
   const [reqHolds, setReqHolds] = useState<HoldDoc[]>([]);
   const [sellerHolds, setSellerHolds] = useState<HoldDoc[]>([]);
   const [locations, setLocations] = useState<MeetupLocationDoc[]>(DEFAULT_MEETUP_LOCATIONS);
@@ -68,6 +71,8 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [paymentMethods, setPaymentMethods] = useState<Record<string, 'free' | 'cash' | 'bank_transfer'>>({});
+  const [editingPriceHoldId, setEditingPriceHoldId] = useState<string | null>(null);
+  const [priceDraft, setPriceDraft] = useState('');
 
   // Inline reschedule editor state
   const [editingHoldId, setEditingHoldId] = useState<string | null>(null);
@@ -146,7 +151,7 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
   const activeHolds = allHolds.filter((h) => h.hold_status === 'active');
   const pastHolds = allHolds.filter((h) => h.hold_status !== 'active');
   const activePagination = usePagination(activeHolds);
-  const pastPagination = usePagination(pastHolds);
+  const pastPagination = usePagination(pastHolds, 8);
 
   const openRescheduleEditor = (hold: HoldDoc) => {
     if (editingHoldId === hold.id) {
@@ -199,6 +204,62 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
       setEditingHoldId(null);
     } catch (err: unknown) {
       setActionError(formatUserError(err, 'Không thể cập nhật lịch hẹn.'));
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const togglePriceEditor = (hold: HoldDoc) => {
+    if (editingPriceHoldId === hold.id) {
+      setEditingPriceHoldId(null);
+      return;
+    }
+    setEditingPriceHoldId(hold.id);
+    setPriceDraft(
+      String(
+        hold.price_change?.status === 'pending'
+          ? hold.price_change.proposed_price
+          : hold.item_price ?? ''
+      )
+    );
+  };
+
+  const handleSavePriceProposal = async (e: React.FormEvent, hold: HoldDoc) => {
+    e.preventDefault();
+    if (!user) return;
+
+    setActionError('');
+    setProcessingId(hold.id);
+    try {
+      await proposeHoldPriceChangeWithTransaction({
+        hold,
+        actorUid: user.uid,
+        proposedPrice: Number(priceDraft),
+      });
+      setEditingPriceHoldId(null);
+    } catch (err: unknown) {
+      setActionError(formatUserError(err, 'Không thể gửi đề xuất giá mới.'));
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleRespondToPriceChange = async (
+    hold: HoldDoc,
+    decision: 'accept' | 'reject'
+  ) => {
+    if (!user) return;
+
+    setActionError('');
+    setProcessingId(hold.id);
+    try {
+      await respondToHoldPriceChangeWithTransaction({
+        hold,
+        actorUid: user.uid,
+        decision,
+      });
+    } catch (err: unknown) {
+      setActionError(formatUserError(err, 'Không thể phản hồi đề xuất giá.'));
     } finally {
       setProcessingId(null);
     }
@@ -274,7 +335,7 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
   }
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-6">
       {actionError && (
         <div className="p-4 bg-red-50 border border-red-200 rounded-2xl flex items-start justify-between gap-3 text-red-700 text-sm font-semibold">
           <div className="flex items-start gap-2.5">
@@ -292,12 +353,47 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
         </div>
       )}
 
-      <section>
-        <h2 className="text-2xl font-black text-slate-900 mb-6 flex items-center gap-3">
-          <Clock className="text-blue-600" />
-          Phiên giữ chỗ &amp; Lịch hẹn đang diễn ra ({activeHolds.length})
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <h2 className="text-2xl font-black text-slate-900 flex items-center gap-3">
+          {holdView === 'active' ? (
+            <Clock className="text-blue-600" />
+          ) : (
+            <HistoryIcon className="text-slate-400" />
+          )}
+          {holdView === 'active'
+            ? `Phiên giữ chỗ & Lịch hẹn đang diễn ra (${activeHolds.length})`
+            : `Lịch sử Phiên giữ chỗ & Giao dịch (${pastHolds.length})`}
         </h2>
+        <div className="inline-flex w-fit rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setHoldView('active')}
+            aria-pressed={holdView === 'active'}
+            className={`rounded-lg px-4 py-2 text-sm font-bold transition ${
+              holdView === 'active'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Đang diễn ra ({activeHolds.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setHoldView('history')}
+            aria-pressed={holdView === 'history'}
+            className={`rounded-lg px-4 py-2 text-sm font-bold transition ${
+              holdView === 'history'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Lịch sử ({pastHolds.length})
+          </button>
+        </div>
+      </div>
 
+      {holdView === 'active' && (
+      <section>
         {activeHolds.length > 0 ? (
           <div className="grid grid-cols-1 gap-4">
             {activePagination.pageItems.map((hold) => {
@@ -310,6 +406,7 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                 : hold.requester_summary?.phone_number;
               const meetupBadge = getMeetupStatusLabel(hold.meetup_summary?.status);
               const buyerConfirmed = Boolean(hold.meetup_summary?.buyer_confirmed);
+              const priceChangePending = hold.price_change?.status === 'pending';
               const isEditing = editingHoldId === hold.id;
               const minEditTime = formatDatetimeLocal(new Date(Date.now() + 5 * 60 * 1000));
               const maxEditTime = formatDatetimeLocal(toDateSafe(hold.hold_expires_at));
@@ -320,8 +417,8 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                   layout
                   className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-4"
                 >
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                    <div className="flex items-start gap-4">
+                  <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="flex min-w-0 flex-1 items-start gap-4">
                       <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center shrink-0 overflow-hidden border border-slate-100">
                         {hold.primary_image ? (
                           <img
@@ -334,7 +431,7 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                         )}
                       </div>
 
-                      <div className="space-y-1.5">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span
                             className={cn(
@@ -390,21 +487,137 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                       </div>
                     </div>
 
-                    <div className="flex flex-col lg:items-end gap-2.5 shrink-0">
+                    <div className="flex w-full min-w-0 flex-col gap-2.5 lg:flex-1 lg:items-end">
                       <div className="bg-amber-50 text-amber-700 border border-amber-200 px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5">
                         <Clock size={14} />
                         Khóa hết hạn:{' '}
                         {formatDistanceToNow(toDateSafe(hold.hold_expires_at), { addSuffix: true, locale: vi })}
                       </div>
 
-                      <div className="flex flex-wrap gap-2 w-full lg:w-auto lg:justify-end">
-                        <button
-                          type="button"
-                          onClick={() => onOpenChat(hold.id)}
-                          className="px-3.5 py-2.5 bg-blue-50 text-blue-700 border border-blue-100 rounded-xl text-xs font-bold hover:bg-blue-100 transition-all flex items-center justify-center gap-1.5"
+                      {typeof hold.item_price === 'number' && (
+                        <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+                          <span
+                            className={cn(
+                              'px-3 py-2.5 rounded-xl text-xs font-extrabold',
+                              hold.item_price === 0
+                                ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                                : 'bg-slate-100 text-slate-900'
+                            )}
+                          >
+                            {hold.item_price === 0
+                              ? 'Tặng miễn phí (0đ)'
+                              : `Giá đã thống nhất: ${hold.item_price.toLocaleString('vi-VN')}đ`}
+                          </span>
+                          {!isBuyer &&
+                            hold.item_price > 0 &&
+                            hold.item_type !== 'gift' &&
+                            !buyerConfirmed && (
+                            <button
+                              type="button"
+                              disabled={processingId === hold.id}
+                              onClick={() => togglePriceEditor(hold)}
+                              className="px-3 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 transition-all flex items-center gap-1.5"
+                            >
+                              <Edit3 size={14} />
+                              {hold.price_change?.status === 'pending'
+                                ? 'Sửa đề xuất giá'
+                                : 'Điều chỉnh giá'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {priceChangePending && (
+                        <div className="w-full rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                          <p className="font-bold">
+                            {isBuyer
+                              ? `Người đăng đề xuất giá ${hold.price_change?.proposed_price.toLocaleString('vi-VN')}đ.`
+                              : `Đang chờ người nhận xác nhận giá ${hold.price_change?.proposed_price.toLocaleString('vi-VN')}đ.`}
+                          </p>
+                          {isBuyer && (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={processingId === hold.id}
+                                onClick={() => handleRespondToPriceChange(hold, 'accept')}
+                                className="px-3 py-2 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                Đồng ý giá mới
+                              </button>
+                              <button
+                                type="button"
+                                disabled={processingId === hold.id}
+                                onClick={() => handleRespondToPriceChange(hold, 'reject')}
+                                className="px-3 py-2 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold hover:bg-amber-100 disabled:opacity-50"
+                              >
+                                Từ chối, giữ giá cũ
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {hold.price_change?.status === 'rejected' && (
+                        <p className="text-xs font-semibold text-amber-700">
+                          Người nhận chưa đồng ý với đề xuất trước; giá cũ vẫn được giữ.
+                        </p>
+                      )}
+
+                      {editingPriceHoldId === hold.id && (
+                        <form
+                          onSubmit={(e) => handleSavePriceProposal(e, hold)}
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3"
                         >
-                          <MessageCircle size={14} /> Nhắn tin
-                        </button>
+                          <label
+                            htmlFor={`proposed-price-${hold.id}`}
+                            className="mb-1.5 block text-xs font-bold text-slate-700"
+                          >
+                            Giá mới đề xuất (đồng)
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              id={`proposed-price-${hold.id}`}
+                              type="number"
+                              min={1}
+                              max={1000000000}
+                              step={1}
+                              required
+                              value={priceDraft}
+                              onChange={(e) => setPriceDraft(e.target.value)}
+                              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
+                            />
+                            <button
+                              type="button"
+                              disabled={processingId === hold.id}
+                              onClick={() => setEditingPriceHoldId(null)}
+                              className="px-3 py-2 rounded-lg bg-white border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              Đóng
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={processingId === hold.id}
+                              className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              Gửi đề xuất
+                            </button>
+                          </div>
+                          <p className="mt-1.5 text-[11px] text-slate-500">
+                            Người nhận cần đồng ý trước khi có thể hoàn tất giao dịch.
+                          </p>
+                        </form>
+                      )}
+
+                      <div className="flex w-full flex-wrap gap-2 lg:justify-end">
+                        {profile?.role === 'student' && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenChat(hold.id)}
+                            className="px-3.5 py-2.5 bg-blue-50 text-blue-700 border border-blue-100 rounded-xl text-xs font-bold hover:bg-blue-100 transition-all flex items-center justify-center gap-1.5"
+                          >
+                            <MessageCircle size={14} /> Nhắn tin
+                          </button>
+                        )}
 
                         <button
                           disabled={processingId === hold.id}
@@ -439,44 +652,18 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                             </span>
                           ) : (
                             <button
-                              disabled={processingId === hold.id}
+                              disabled={processingId === hold.id || priceChangePending}
                               onClick={() => handleBuyerConfirm(hold)}
-                              className="px-5 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all shadow-md flex items-center justify-center gap-1.5"
+                              className="px-5 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all shadow-md flex items-center justify-center gap-1.5 disabled:opacity-50"
                             >
                               <CheckCircle2 size={15} /> Báo đã nhận đồ
                             </button>
                           )
                         ) : (
                           <div className="flex items-center gap-2 flex-wrap">
-                            {typeof hold.item_price === 'number' ? (
-                              hold.item_price === 0 ? (
-                                <span className="px-3 py-2.5 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl text-xs font-extrabold">
-                                  Tặng miễn phí (0đ)
-                                </span>
-                              ) : (
-                                <>
-                                  <span className="px-3 py-2.5 bg-slate-100 text-slate-900 rounded-xl text-xs font-extrabold">
-                                    {hold.item_price.toLocaleString('vi-VN')}đ
-                                  </span>
-                                  <select
-                                    value={paymentMethods[hold.id] || 'cash'}
-                                    onChange={(e) =>
-                                      setPaymentMethods((prev) => ({
-                                        ...prev,
-                                        [hold.id]: e.target.value as 'cash' | 'bank_transfer',
-                                      }))
-                                    }
-                                    aria-label="Phương thức thanh toán"
-                                    className="px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none"
-                                  >
-                                    <option value="cash">Tiền mặt</option>
-                                    <option value="bank_transfer">Chuyển khoản</option>
-                                  </select>
-                                </>
-                              )
-                            ) : (
+                            {hold.item_price !== 0 && (
                               <select
-                                value={paymentMethods[hold.id] || 'free'}
+                                value={paymentMethods[hold.id] || (hold.item_price ? 'cash' : 'free')}
                                 onChange={(e) =>
                                   setPaymentMethods((prev) => ({
                                     ...prev,
@@ -486,18 +673,24 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                                 aria-label="Phương thức giao nhận"
                                 className="px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none"
                               >
-                                <option value="free">Tặng 0đ</option>
+                                {hold.item_price === undefined && <option value="free">Tặng 0đ</option>}
                                 <option value="cash">Tiền mặt</option>
                                 <option value="bank_transfer">Chuyển khoản</option>
                               </select>
                             )}
-                            <button
-                              disabled={processingId === hold.id}
-                              onClick={() => handleComplete(hold)}
-                              className="px-5 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-all shadow-md flex items-center justify-center gap-1.5"
-                            >
-                              <CheckCircle2 size={15} /> Xác nhận Đã giao đồ (+5đ người nhận)
-                            </button>
+                            {priceChangePending ? (
+                              <span className="px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-xs font-bold">
+                                Chờ xác nhận giá mới
+                              </span>
+                            ) : (
+                              <button
+                                disabled={processingId === hold.id}
+                                onClick={() => handleComplete(hold)}
+                                className="px-5 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-all shadow-md flex items-center justify-center gap-1.5 disabled:opacity-50"
+                              >
+                                <CheckCircle2 size={15} /> Xác nhận Đã giao đồ (+5đ người nhận)
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -581,13 +774,10 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
           onPageChange={activePagination.setCurrentPage}
         />
       </section>
+      )}
 
+      {holdView === 'history' && (
       <section>
-        <h2 className="text-2xl font-black text-slate-900 mb-6 flex items-center gap-3">
-          <HistoryIcon className="text-slate-400" />
-          Lịch sử Phiên giữ chỗ &amp; Giao dịch
-        </h2>
-
         <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
           {pastHolds.length > 0 ? (
             <table className="w-full text-left">
@@ -661,10 +851,12 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
               totalItems={pastHolds.length}
               currentPage={pastPagination.currentPage}
               onPageChange={pastPagination.setCurrentPage}
+              pageSize={8}
             />
           </div>
         </div>
       </section>
+      )}
     </div>
   );
 };

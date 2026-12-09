@@ -99,6 +99,7 @@ export const ItemDetail: React.FC<{
   }, []);
 
   const isSeller = user?.uid === liveItem.seller_id;
+  const isStudent = profile?.role === 'student';
   const trustScore = profile?.current_trust_score ?? 100;
   const isTrustLocked = !!profile && trustScore < 50;
   const isAvailableForHold =
@@ -118,7 +119,7 @@ export const ItemDetail: React.FC<{
 
   const handleHold = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !profile || !isAvailableForHold) return;
+    if (!user || !profile || profile.role !== 'student' || !isAvailableForHold) return;
 
     setErrorMsg('');
     setLoading(true);
@@ -267,6 +268,11 @@ export const ItemDetail: React.FC<{
                 )}
 
                 {!isSeller ? (
+                  user && !isStudent ? (
+                    <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 text-sm font-semibold text-slate-600">
+                      Chỉ tài khoản Sinh viên mới có thể đặt giữ chỗ vật phẩm.
+                    </div>
+                  ) : (
                   <form onSubmit={handleHold} className="space-y-4 pt-2 border-t border-slate-100">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div>
@@ -342,7 +348,7 @@ export const ItemDetail: React.FC<{
                     </div>
 
                     <button
-                      disabled={loading || !user || isTrustLocked || !isAvailableForHold}
+                      disabled={loading || !user || !isStudent || isTrustLocked || !isAvailableForHold}
                       type="submit"
                       className="w-full bg-slate-900 text-white py-4 rounded-2xl font-bold text-base hover:bg-slate-800 transition-all shadow-lg flex items-center justify-center gap-2 disabled:opacity-50"
                     >
@@ -350,6 +356,8 @@ export const ItemDetail: React.FC<{
                         <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                       ) : !user ? (
                         'Vui lòng đăng nhập ở thanh bên trái để giữ chỗ'
+                      ) : user && !isStudent ? (
+                        'Chỉ Sinh viên mới có thể giữ chỗ'
                       ) : !isAvailableForHold ? (
                         'Vật phẩm không còn sẵn sàng để giữ chỗ'
                       ) : (
@@ -360,6 +368,7 @@ export const ItemDetail: React.FC<{
                       * Sử dụng giao dịch nguyên tử (runTransaction) chống trùng lặp người nhận. Quá hạn sẽ tự mở khóa & trừ 10 điểm uy tín.
                     </p>
                   </form>
+                  )
                 ) : (
                   <div className="p-5 bg-emerald-50 rounded-2xl border border-emerald-100 flex items-start gap-3">
                     <Award className="text-emerald-600 shrink-0 mt-0.5" size={22} />

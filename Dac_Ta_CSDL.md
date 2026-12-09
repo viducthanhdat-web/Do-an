@@ -72,13 +72,14 @@ firestore-root
 | 4 | `phone_number` | String | Có | `""` | Số điện thoại liên lạc khi gặp tại điểm hẹn. |
 | 5 | `avatar_url` | String | Không | `""` | Đường dẫn ảnh đại diện. |
 | 6 | `role` | String | Có | `"student"` | Phân quyền: `'student'`, `'admin'`. |
-| 7 | `current_trust_score` | Number (Int) | Có | `100` | Điểm tín nhiệm hiện tại (`0..200`, khởi tạo `100`; `< 50` bị khóa giữ chỗ). |
-| 8 | `status` | String | Có | `"active"` | Trạng thái tài khoản: `'active'`, `'suspended'`, `'banned'`. |
+| 7 | `current_trust_score` | Number (Int) | Có | `100` | Điểm tín nhiệm hiện tại (`0..200`, khởi tạo `100`; Admin điều chỉnh tối đa `±100` mỗi lần; `< 50` kích hoạt cấm 7 ngày). |
+| 8 | `status` | String | Có | `"active"` | Trạng thái tài khoản: `'active'`, `'suspended'` (cấm 7 ngày), `'banned'` (cấm vĩnh viễn). |
 | 9 | `active_holds_count` | Number (Int) | Có | `0` | **Bộ đếm nguyên tử chống Write Skew:** số phiên giữ chỗ đang `active` (`0..3`). |
-| 10 | `hold_locked_until` | Timestamp \| null | Không | `null` | Mốc thời gian khóa quyền giữ chỗ 7 ngày khi vi phạm/điểm dưới 50. |
-| 11 | `last_trust_ref_id` | String \| null | Không | `null` | Con trỏ tham chiếu `holdId` gần nhất để Security Rules đối soát qua `get()`/`getAfter()`. |
-| 12 | `created_at` | Timestamp | Có | `request.time` | Thời điểm tạo tài khoản. |
-| 13 | `updated_at` | Timestamp | Có | `request.time` | Thời điểm cập nhật hồ sơ gần nhất. |
+| 10 | `hold_locked_until` | Timestamp \| null | Không | `null` | Mốc khóa riêng quyền đặt giữ chỗ; điểm dưới 50 vẫn không được đặt hold kể cả sau khi tài khoản hoạt động lại. |
+| 11 | `suspended_until` | Timestamp \| null | Không | `null` | Mốc hết hạn; ứng dụng tự chuyển tài khoản sang hoạt động khi người dùng truy cập lại sau thời điểm này. |
+| 12 | `last_trust_ref_id` | String \| null | Không | `null` | Con trỏ tham chiếu `holdId` gần nhất để Security Rules đối soát qua `get()`/`getAfter()`. |
+| 13 | `created_at` | Timestamp | Có | `request.time` | Thời điểm tạo tài khoản. |
+| 14 | `updated_at` | Timestamp | Có | `request.time` | Thời điểm cập nhật hồ sơ gần nhất. |
 
 ### 3.2. Subcollection: `users/{userId}/trust_history`
 - **Document ID (Deterministic Idempotent Key):** `INIT`, `COMPLETE_TX_{holdId}`, `CANCEL_HOLD_{holdId}`, `EXPIRED_HOLD_{holdId}` (hoặc UUID tự sinh cho `NO_SHOW` / `ADMIN_ADJUST` do Admin thực thi). Security Rules cấm ghi đè (`!exists(...)`) để chống cộng/trừ điểm kép khi `runTransaction` retry.
@@ -135,25 +136,24 @@ firestore-root
 | 1 | `item_id` | String | Có | — | Tham chiếu `items/{itemId}`. |
 | 2 | `item_title` | String | Có | — | Tên vật phẩm nhúng. |
 | 3 | `item_type` | String | Có | `"gift"` | `'gift'` (Tặng 0đ) hoặc `'sell'` (Nhượng giá tượng trưng). |
-| 4 | `item_price` | Number | Có | `0` | Giá niêm yết gốc của vật phẩm tại thời điểm giữ chỗ. |
-| 5 | `offered_price` | Number | Có | `0` | **Giá thương lượng đề xuất** bởi `Requester` (`0` với `gift`; `50%..100%` `item_price` với `sell`). |
-| 6 | `agreed_price` | Number | Có | `0` | **Giá thỏa thuận cuối cùng** được `Seller` chốt khi `confirm` lịch hẹn (lưu vào `transactions.final_amount`). |
-| 7 | `primary_image` | String | Không | `""` | Ảnh đại diện nhúng để hiển thị thẻ Lịch hẹn. |
-| 8 | `seller_id` | String | Có | — | UID người đăng vật phẩm. |
-| 9 | `seller_summary` | Map | Không | — | Nhúng `{ full_name, phone_number }` để liên lạc hẹn gặp. |
-| 10 | `requester_id` | String | Có | — | UID người đặt giữ chỗ (`requester_id != seller_id`). |
-| 11 | `requester_summary` | Map | Không | — | Nhúng `{ full_name, phone_number }` để `Seller` biết người nhận. |
-| 12 | `meetup_summary` | Map | Không | — | Nhúng `{ meetup_id, location_id, location_name, proposed_time, status, buyer_confirmed, note }`. |
-| 13 | `hold_start_time` | Timestamp | Có | `request.time` | Thời điểm đặt giữ chỗ. |
-| 14 | `hold_expires_at` | Timestamp | Có | — | Thời điểm hết hạn (`hold_start_time` + 24h hoặc 48h). |
-| 15 | `hold_status` | String | Có | `"active"` | `'active'`, `'expired'`, `'cancelled'`, `'converted'`, `'disputed'` (Đóng băng tranh chấp). |
-| 16 | `version` | Number (Int) | Có | `1` | Fencing Token phiên giữ chỗ, tăng `+1` khi chuyển trạng thái cuối/tranh chấp. |
-| 17 | `cancel_reason` | String \| null | Không | `null` | Lý do hủy hoặc `"Quá hạn 24-48h"`. |
-| 18 | `dispute_reason` | String \| null | Không | `null` | Lý do báo cáo *No-show* hoặc đồ cũ sai mô tả (chỉ khác `null` khi `'disputed'`). |
-| 19 | `disputed_by` | String \| null | Không | `null` | UID bên gửi báo cáo tranh chấp (`seller_id` hoặc `requester_id`). |
-| 20 | `disputed_at` | Timestamp \| null | Không | `null` | Mốc thời gian đóng băng tranh chấp. |
-| 21 | `created_at` | Timestamp | Có | `request.time` | Thời điểm tạo bản ghi. |
-| 22 | `updated_at` | Timestamp | Có | `request.time` | Thời điểm chuyển trạng thái. |
+| 4 | `item_price` | Number | Có | Giá vật phẩm lúc đặt giữ chỗ | Giá đang được hai bên thống nhất trong phiên; chỉ đổi sau khi người nhận chấp thuận đề xuất mới. |
+| 5 | `price_change` | Map \| null | Không | `null` | Đề xuất mới của `Seller`: `{ proposed_price, status, proposed_by, proposed_at }`; `Requester` chấp nhận hoặc từ chối. Khi chấp nhận, lưu thêm `accepted_at` và cập nhật `item_price`; khi từ chối, lưu `rejected_at` và giữ giá cũ. Áp dụng giá nguyên từ `1..1.000.000.000`; đồ tặng không đổi giá. |
+| 6 | `primary_image` | String | Không | `""` | Ảnh đại diện nhúng để hiển thị thẻ Lịch hẹn. |
+| 7 | `seller_id` | String | Có | — | UID người đăng vật phẩm. |
+| 8 | `seller_summary` | Map | Không | — | Nhúng `{ full_name, phone_number }` để liên lạc hẹn gặp. |
+| 9 | `requester_id` | String | Có | — | UID người đặt giữ chỗ (`requester_id != seller_id`). |
+| 10 | `requester_summary` | Map | Không | — | Nhúng `{ full_name, phone_number }` để `Seller` biết người nhận. |
+| 11 | `meetup_summary` | Map | Không | — | Nhúng `{ meetup_id, location_id, location_name, proposed_time, status, buyer_confirmed, note }`. |
+| 12 | `hold_start_time` | Timestamp | Có | `request.time` | Thời điểm đặt giữ chỗ. |
+| 13 | `hold_expires_at` | Timestamp | Có | — | Thời điểm hết hạn (`hold_start_time` + 24h hoặc 48h). |
+| 14 | `hold_status` | String | Có | `"active"` | `'active'`, `'expired'`, `'cancelled'`, `'converted'`, `'disputed'` (Đóng băng tranh chấp). |
+| 15 | `version` | Number (Int) | Có | `1` | Fencing Token phiên giữ chỗ, tăng `+1` khi chuyển trạng thái cuối/tranh chấp. |
+| 16 | `cancel_reason` | String \| null | Không | `null` | Lý do hủy hoặc `"Quá hạn 24-48h"`. |
+| 17 | `dispute_reason` | String \| null | Không | `null` | Lý do báo cáo *No-show* hoặc đồ cũ sai mô tả (chỉ khác `null` khi `'disputed'`). |
+| 18 | `disputed_by` | String \| null | Không | `null` | UID bên gửi báo cáo tranh chấp (`seller_id` hoặc `requester_id`). |
+| 19 | `disputed_at` | Timestamp \| null | Không | `null` | Mốc thời gian đóng băng tranh chấp. |
+| 20 | `created_at` | Timestamp | Có | `request.time` | Thời điểm tạo bản ghi. |
+| 21 | `updated_at` | Timestamp | Có | `request.time` | Thời điểm chuyển trạng thái. |
 
 ### 3.8. Collection: `hold_secrets` (Cách ly Quyền đọc Mã PIN Bàn giao 1:1 với `holds`)
 - **Document ID:** `{holdId}` (Khớp 1:1 với `holds/{holdId}`).
@@ -190,9 +190,9 @@ Toàn bộ các quy trình bên dưới tuân thủ kỷ luật **Strict Reads-B
 2. **Preconditions (Điều kiện tiên quyết):**
    - `users/{requesterId}`: `status === 'active'`, `current_trust_score >= 50`, `active_holds_count < 3` (*chống Write Skew gom đồ*), và `hold_locked_until == null || hold_locked_until <= now`.
    - `items/{itemId}`: `moderation_status === 'approved'`, `item_status === 'available'`, `active_hold_id === null`, `seller_id !== requesterId`.
-   - `proposed_time`: nằm trong khoảng `(now, now + 24h|48h]`; nếu `item_type === 'sell'`, `offered_price` nằm trong `[item_price * 0.5, item_price]` (`0` nếu `gift`).
+   - `proposed_time`: nằm trong khoảng `(now, now + 24h|48h]`; `item_price` được chụp từ giá niêm yết của vật phẩm (`0` nếu `gift`).
 3. **Write-Set (Ghi nguyên tử cùng lúc 5 tài liệu):**
-   - `holds/{newHoldId}`: `hold_status = 'active'`, `version = 1`, `offered_price`, `agreed_price = offered_price`, `hold_expires_at = now + durationHours`.
+   - `holds/{newHoldId}`: `hold_status = 'active'`, `item_price` bằng giá tại thời điểm giữ chỗ, `price_change` chưa có, `hold_expires_at = now + durationHours`.
    - `hold_secrets/{newHoldId}`: `hold_id = newHoldId`, `requester_id`, `seller_id`, `handover_pin` (6 chữ số ngẫu nhiên), `created_at = request.time`.
    - `meetups/{newHoldId}`: `hold_id = newHoldId`, `proposed_time`, `location_id`, `status = 'proposed'`.
    - `items/{itemId}`: `item_status = 'held'`, `active_hold_id = newHoldId`, `version = (item.version ?? 1) + 1`, `updated_at = request.time`.
@@ -202,13 +202,14 @@ Toàn bộ các quy trình bên dưới tuân thủ kỷ luật **Strict Reads-B
 ### 4.2. Xác thực Bàn giao 2 Pha & Chốt Hợp đồng Giao dịch (`completeHoldWithTransaction`)
 1. **Read-Set (`tx.get`):** Đọc đồng thời `holds/{holdId}`, `items/{itemId}`, `users/{requesterId}`, `meetups/{holdId}`, và `hold_secrets/{holdId}` (nếu hoàn tất bằng PIN).
 2. **Preconditions:**
-   - `hold.hold_status === 'active'` và `actorUid === hold.seller_id` (chặn tự hoàn tất một chiều bởi Buyer).
+   - `hold.hold_status === 'active'` và `actorUid === hold.seller_id` (chặn tự hoàn tất một chiều bởi Buyer); không có đề xuất giá nào đang chờ xác nhận.
+   - `transactions.final_amount` lấy từ `hold.item_price`, không lấy từ giá đăng tin có thể đã đổi. Nếu có đề xuất mới, chỉ cập nhật `hold.item_price` sau khi `Requester` chấp thuận; từ chối thì giữ giá cũ.
    - **Điều kiện xác thực bàn giao 2 pha:** `hold.meetup_summary.buyer_confirmed === true` HOẶC `submittedPin === holdSecret.handover_pin`.
 3. **Write-Set:**
    - `holds/{holdId}`: `hold_status = 'converted'`, `version + 1`, `updated_at = request.time`.
    - `items/{itemId}`: `item_status = 'completed'`, `active_hold_id = null`, `version + 1`, `updated_at = request.time`.
    - `meetups/{holdId}`: `status = 'completed'`, `updated_at = request.time`.
-   - `transactions/{txId}` + `status_logs/{logId}`: ghi `final_amount = hold.agreed_price`, `payment_method`, `handover_method` (`'pin_verified' | 'buyer_confirmed'`), `current_status = 'completed'`, `completed_at = request.time`.
+   - `transactions/{txId}` + `status_logs/{logId}`: ghi `final_amount = hold.item_price`, `payment_method`, `handover_method` (`'pin_verified' | 'buyer_confirmed'`), `current_status = 'completed'`, `completed_at = request.time`.
    - `users/{requesterId}`: giảm `active_holds_count = Math.max(0, count - 1)`, tính `newBalance = Math.min(200, currentScore + 5)`, `appliedDelta = newBalance - currentScore`, cập nhật `last_trust_ref_id = holdId`.
    - `users/{requesterId}/trust_history/COMPLETE_TX_{holdId}`: ID xác định, `!exists(...)`, `score_change = appliedDelta`, `balance_after = newBalance`, `event_type = 'COMPLETE_TX'`.
 4. **Security Rules Postconditions:** Xác minh `request.auth.uid == holdBefore.data.seller_id`, kiểm tra xác thực 2 pha qua `hold_secrets` / `buyer_confirmed`, xác minh `holdAfter`, `itemAfter` và `trust_history/COMPLETE_TX_{holdId}` qua `getAfter()`.
@@ -220,7 +221,7 @@ Toàn bộ các quy trình bên dưới tuân thủ kỷ luật **Strict Reads-B
    - `holds/{holdId}`: `hold_status = 'cancelled'`, `cancel_reason`, `version + 1`, `updated_at = request.time`.
    - `items/{itemId}` (nếu `active_hold_id === holdId`): `item_status = 'available'`, `active_hold_id = null`, `version + 1`.
    - `meetups/{holdId}`: `status = 'cancelled'`, `updated_at = request.time`.
-   - `users/{requesterId}`: giảm `active_holds_count = Math.max(0, count - 1)`. Nếu `actorUid === requester_id`: trừ `-10` điểm kẹp `[0, 200]`, tính `appliedDelta`, đặt `hold_locked_until = now + 7 ngày` nếu `newBalance < 50`, gán `last_trust_ref_id = holdId`, ghi ledger `users/{requesterId}/trust_history/CANCEL_HOLD_{holdId}`.
+   - `users/{requesterId}`: giảm `active_holds_count = Math.max(0, count - 1)`. Nếu `actorUid === requester_id`: trừ `-10` điểm kẹp `[0, 200]`, tính `appliedDelta`, đặt khóa giữ chỗ và cấm tài khoản 7 ngày nếu `newBalance < 50`, gán `last_trust_ref_id = holdId`, ghi ledger `users/{requesterId}/trust_history/CANCEL_HOLD_{holdId}`.
 4. **Security Rules Postconditions:** Đồng bộ trạng thái `holds` ↔ `items` ↔ `users` qua `getAfter()` và cấm Replay trên `CANCEL_HOLD_{holdId}`.
 
 ### 4.4. Tự động Giải phóng Quá hạn với Biên độ Chống lệch Đồng hồ 60s (`releaseExpiredHoldsIfAny` / `scheduledHoldAutoRelease`)
@@ -229,7 +230,7 @@ Toàn bộ các quy trình bên dưới tuân thủ kỷ luật **Strict Reads-B
    - Luồng *Client Lazy Sweep* truy vấn với biên độ an toàn `safeCutoff = now - 60_000 ms` (`EXPIRED_HOLD_SKEW_MARGIN_MS = 60s`) để đồng hồ máy khách chạy nhanh hơn server vài giây không làm hỏng batch khi `firestore.rules` kiểm `hold_expires_at <= request.time`. Tuyệt đối không quét các phiên đang `'disputed'`.
 2. **Read-Set (`tx.get` per Hold):** Đọc `holds/{holdId}`, `items/{itemId}`, `users/{requesterId}`, `meetups/{holdId}` (đọc hợp lệ nhờ `isExpiredHoldRef(hold_id)` trong `firestore.rules`).
 3. **Preconditions:** `hold.hold_status === 'active'` và `hold.hold_expires_at <= request.time`.
-4. **Write-Set:** `holds/{holdId}.hold_status = 'expired'`, `items/{itemId}` về `'available'` (`active_hold_id = null`, `version + 1`), `meetups/{holdId}.status = 'cancelled'`, giảm `users/{requesterId}.active_holds_count - 1`, tính `newBalance = Math.max(0, currentScore - 10)` và `appliedDelta = newBalance - currentScore` (khóa 7 ngày nếu `< 50`), cập nhật `last_trust_ref_id = holdId` và ghi ledger xác định `EXPIRED_HOLD_{holdId}`.
+4. **Write-Set:** `holds/{holdId}.hold_status = 'expired'`, `items/{itemId}` về `'available'` (`active_hold_id = null`, `version + 1`), `meetups/{holdId}.status = 'cancelled'`, giảm `users/{requesterId}.active_holds_count - 1`, tính `newBalance = Math.max(0, currentScore - 10)` và `appliedDelta = newBalance - currentScore` (cấm tài khoản 7 ngày nếu `< 50`), cập nhật `last_trust_ref_id = holdId` và ghi ledger xác định `EXPIRED_HOLD_{holdId}`.
 5. **Security Rules Postconditions:** Nhờ điều kiện `!exists(trust_history/EXPIRED_HOLD_{holdId})` và `holdBefore.hold_status == 'active'`, nếu *Cronjob* và *Client* chạy trùng vào 1 phiên cùng mili-giây, chỉ đúng 1 transaction commit thành công, giao dịch còn lại retry thấy `hold_status != 'active'` và thoát an toàn (**không bao giờ trừ kép `-20` điểm**).
 
 ### 4.5. Đóng băng Tranh chấp / Báo cáo Bùng hẹn & Phân xử Admin (`reportHoldDispute` & `resolveHoldDispute`)
@@ -241,7 +242,7 @@ Toàn bộ các quy trình bên dưới tuân thủ kỷ luật **Strict Reads-B
    - **Read-Set:** Đọc `holds/{holdId}`, `items/{itemId}`, `users/{violatorUid}`, `users/{requesterId}`, `meetups/{holdId}`.
    - **Preconditions:** Người gọi có `role === 'admin'` (và `email_verified === true` nếu là bootstrap admin); `hold.hold_status === 'disputed'`.
    - **Write-Set:**
-     - Nếu bên vi phạm *No-show*: trừ `-30` điểm (`event_type = 'NO_SHOW'`) kèm `appliedDelta`, đặt `hold_locked_until = now + 7 ngày` nếu `< 50`, ghi `trust_history`, cập nhật `holds -> 'cancelled'` (hoặc `'expired'`), `items -> 'available'` (`active_hold_id = null`, `version + 1`), giảm `active_holds_count - 1`.
+     - Nếu bên vi phạm *No-show*: trừ `-30` điểm (`event_type = 'NO_SHOW'`) kèm `appliedDelta`, tự cấm tài khoản 7 ngày nếu điểm xuống dưới 50, ghi `trust_history`, cập nhật `holds -> 'cancelled'` (hoặc `'expired'`), `items -> 'available'` (`active_hold_id = null`, `version + 1`), giảm `active_holds_count - 1`.
      - Nếu hai bên đã khắc phục và giao thành công: hoàn tất `holds -> 'converted'`, `items -> 'completed'`, ghi `transactions` (`handover_method = 'admin_resolved'`), giảm `active_holds_count - 1`.
 
 ---

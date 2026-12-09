@@ -12,14 +12,10 @@ import {
   Transaction,
   updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { db, functions } from './firebase';
 import {
-  DEFAULT_CATEGORIES,
-  DEFAULT_MEETUP_LOCATIONS,
-  DEFAULT_SUBJECTS,
   HoldDoc,
   isRootBootstrapAdminEmail,
   normalizePhoneNumber,
@@ -80,6 +76,21 @@ function applyTrustScoreDeltaInTx(params: {
   const currentScore = userData.current_trust_score ?? 100;
   const newBalance = Math.max(0, Math.min(200, currentScore + delta));
   const appliedDelta = newBalance - currentScore;
+  const nowMs = Date.now();
+  const currentSuspensionIsActive =
+    userData.status === 'suspended' &&
+    userData.suspended_until != null &&
+    toDateSafe(userData.suspended_until).getTime() > nowMs;
+  const shouldSuspendAccount =
+    newBalance < 50 &&
+    newBalance < currentScore &&
+    userData.status !== 'banned';
+  const nextStatus = shouldSuspendAccount ? 'suspended' : userData.status ?? 'active';
+  const suspendedUntil = shouldSuspendAccount
+    ? currentSuspensionIsActive
+      ? userData.suspended_until
+      : Timestamp.fromDate(new Date(nowMs + LOCK_DURATION_MS))
+    : userData.suspended_until ?? null;
   const holdLockedUntil =
     newBalance < 50
       ? Timestamp.fromDate(new Date(Date.now() + LOCK_DURATION_MS))
@@ -90,6 +101,8 @@ function applyTrustScoreDeltaInTx(params: {
   tx.update(userRef, {
     current_trust_score: newBalance,
     hold_locked_until: holdLockedUntil,
+    status: nextStatus,
+    suspended_until: suspendedUntil,
     ...(holdRefId ? { last_trust_ref_id: holdRefId } : {}),
     updated_at: nowServer,
   });
@@ -111,6 +124,9 @@ export async function createHoldWithTransaction(
   input: CreateHoldInput
 ): Promise<{ holdId: string; expiresAt: Date }> {
   const { itemId, requester, holdDurationHours, locationId, locationName, proposedTime, note } = input;
+  if (requester.role !== 'student') {
+    throw new Error('Chỉ tài khoản Sinh viên mới có thể đặt giữ chỗ vật phẩm.');
+  }
   validateHoldWindow(holdDurationHours, proposedTime);
 
   const requesterRef = doc(db, 'users', requester.uid);
@@ -362,6 +378,9 @@ export async function confirmBuyerReceivedWithTransaction(
     if (actorUid !== holdData.requester_id) {
       throw new Error('Chỉ sinh viên đặt nhận (Requester) mới có thể xác nhận đã nhận đồ.');
     }
+    if (holdData.price_change?.status === 'pending') {
+      throw new Error('Vui lòng xác nhận hoặc từ chối giá mới trước khi báo đã nhận đồ.');
+    }
 
     const existingSummary = holdData.meetup_summary || {};
     tx.update(holdRef, {
@@ -371,6 +390,90 @@ export async function confirmBuyerReceivedWithTransaction(
         buyer_confirmed: true,
       },
       updated_at: serverTimestamp(),
+    });
+  });
+}
+
+export async function proposeHoldPriceChangeWithTransaction(params: {
+  hold: HoldDoc;
+  actorUid: string;
+  proposedPrice: number;
+}): Promise<void> {
+  const { hold, actorUid, proposedPrice } = params;
+  if (!Number.isInteger(proposedPrice) || proposedPrice < 1 || proposedPrice > 1000000000) {
+    throw new Error('Giá mới phải là số nguyên từ 1 đến 1.000.000.000 đồng.');
+  }
+
+  const holdRef = doc(db, 'holds', hold.id);
+  await runTransaction(db, async (tx) => {
+    const holdSnap = await tx.get(holdRef);
+    if (!holdSnap.exists() || holdSnap.data().hold_status !== 'active') {
+      throw new Error('Phiên giữ chỗ này không còn ở trạng thái đang hoạt động.');
+    }
+
+    const holdData = holdSnap.data();
+    if (actorUid !== holdData.seller_id) {
+      throw new Error('Chỉ người đăng vật phẩm mới có thể đề xuất giá mới.');
+    }
+    if (holdData.item_type === 'gift' || typeof holdData.item_price !== 'number' || holdData.item_price <= 0) {
+      throw new Error('Chỉ có thể điều chỉnh giá của vật phẩm đang bán.');
+    }
+    if (holdData.meetup_summary?.buyer_confirmed === true) {
+      throw new Error('Không thể thay đổi giá sau khi người nhận đã xác nhận nhận đồ.');
+    }
+    if (proposedPrice === holdData.item_price) {
+      throw new Error('Giá đề xuất phải khác giá hiện tại.');
+    }
+
+    const nowServer = serverTimestamp();
+    tx.update(holdRef, {
+      price_change: {
+        proposed_price: proposedPrice,
+        status: 'pending',
+        proposed_by: actorUid,
+        proposed_at: nowServer,
+      },
+      updated_at: nowServer,
+    });
+  });
+}
+
+export async function respondToHoldPriceChangeWithTransaction(params: {
+  hold: HoldDoc;
+  actorUid: string;
+  decision: 'accept' | 'reject';
+}): Promise<void> {
+  const { hold, actorUid, decision } = params;
+  const holdRef = doc(db, 'holds', hold.id);
+
+  await runTransaction(db, async (tx) => {
+    const holdSnap = await tx.get(holdRef);
+    if (!holdSnap.exists() || holdSnap.data().hold_status !== 'active') {
+      throw new Error('Phiên giữ chỗ này không còn ở trạng thái đang hoạt động.');
+    }
+
+    const holdData = holdSnap.data();
+    if (actorUid !== holdData.requester_id) {
+      throw new Error('Chỉ người nhận mới có thể phản hồi đề xuất giá.');
+    }
+    if (holdData.meetup_summary?.buyer_confirmed === true) {
+      throw new Error('Không thể phản hồi giá sau khi đã xác nhận nhận đồ.');
+    }
+
+    const priceChange = holdData.price_change;
+    if (!priceChange || priceChange.status !== 'pending' || priceChange.proposed_by !== holdData.seller_id) {
+      throw new Error('Không có đề xuất giá nào đang chờ xác nhận.');
+    }
+
+    const nowServer = serverTimestamp();
+    tx.update(holdRef, {
+      ...(decision === 'accept' ? { item_price: priceChange.proposed_price } : {}),
+      price_change: {
+        ...priceChange,
+        status: decision === 'accept' ? 'accepted' : 'rejected',
+        ...(decision === 'accept' ? { accepted_at: nowServer } : { rejected_at: nowServer }),
+      },
+      updated_at: nowServer,
     });
   });
 }
@@ -406,9 +509,17 @@ export async function completeHoldWithTransaction(
         'Chỉ người đăng vật phẩm (Seller) mới có quyền xác nhận đã bàn giao hoàn tất (FR-06.1).'
       );
     }
+    if (holdData.price_change?.status === 'pending') {
+      throw new Error('Người nhận cần xác nhận hoặc từ chối giá mới trước khi hoàn tất giao dịch.');
+    }
 
     const itemData = itemSnap.exists() ? itemSnap.data() : {};
-    const finalAmount = typeof itemData.price === 'number' ? itemData.price : 0;
+    const finalAmount =
+      typeof holdData.item_price === 'number'
+        ? holdData.item_price
+        : typeof itemData.price === 'number'
+        ? itemData.price
+        : 0;
     const method = finalAmount === 0 ? 'free' : paymentMethod === 'free' ? 'cash' : paymentMethod;
     const nowServer = serverTimestamp();
 
@@ -726,6 +837,10 @@ export async function setUserAccountStatusByAdmin(
 
     const patch: Record<string, unknown> = {
       status,
+      suspended_until:
+        status === 'suspended'
+          ? Timestamp.fromDate(new Date(Date.now() + LOCK_DURATION_MS))
+          : null,
       updated_at: serverTimestamp(),
     };
     // Nếu khóa tài khoản đang giữ chức vụ Manager thì tự động thu hồi về Sinh viên & tắt quyền xem chat
@@ -736,6 +851,33 @@ export async function setUserAccountStatusByAdmin(
       }
     }
     tx.update(targetRef, patch);
+  });
+}
+
+export async function reactivateExpiredSuspensionIfNeeded(targetUid: string): Promise<boolean> {
+  const targetRef = doc(db, 'users', targetUid);
+
+  return runTransaction(db, async (tx) => {
+    const targetSnap = await tx.get(targetRef);
+    if (!targetSnap.exists()) return false;
+
+    const target = targetSnap.data();
+    const suspendedUntil = target.suspended_until;
+    if (
+      target.status !== 'suspended' ||
+      !suspendedUntil ||
+      typeof suspendedUntil.toMillis !== 'function' ||
+      suspendedUntil.toMillis() > Date.now()
+    ) {
+      return false;
+    }
+
+    tx.update(targetRef, {
+      status: 'active',
+      suspended_until: null,
+      updated_at: serverTimestamp(),
+    });
+    return true;
   });
 }
 
@@ -771,45 +913,12 @@ export async function setStudentAccountStatusByManager(
   }
   await updateDoc(doc(db, 'users', targetUid), {
     status,
+    suspended_until:
+      status === 'suspended'
+        ? Timestamp.fromDate(new Date(Date.now() + LOCK_DURATION_MS))
+        : null,
     updated_at: serverTimestamp(),
   });
-}
-
-export interface CreateManagedAccountInput {
-  email: string;
-  password: string;
-  fullName: string;
-  phoneNumber: string;
-  role: UserRole;
-}
-
-export async function createManagedAccount(input: CreateManagedAccountInput): Promise<string> {
-  const createAccount = httpsCallable<CreateManagedAccountInput, { uid: string }>(
-    functions,
-    'createManagedAccount'
-  );
-  const result = await createAccount(input);
-  return result.data.uid;
-}
-
-export async function setContactBlacklist(
-  kind: 'email' | 'phone',
-  value: string,
-  reason: string
-): Promise<void> {
-  const updateBlacklist = httpsCallable<
-    { kind: 'email' | 'phone'; value: string; reason: string },
-    { success: boolean }
-  >(functions, 'setContactBlacklist');
-  await updateBlacklist({ kind, value, reason });
-}
-
-export async function deleteManagedAccount(uid: string): Promise<void> {
-  const deleteAccount = httpsCallable<{ uid: string }, { success: boolean }>(
-    functions,
-    'deleteManagedAccount'
-  );
-  await deleteAccount({ uid });
 }
 
 export async function setUserRoleByAdmin(
@@ -953,11 +1062,16 @@ export async function adjustTrustScoreByAdmin(
   description: string,
   referenceId: string | null = null
 ): Promise<void> {
+  if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 100) {
+    throw new Error('Điểm điều chỉnh phải là số nguyên từ -100 đến 100, không được bằng 0.');
+  }
+
   const userRef = doc(db, 'users', targetUid);
 
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(userRef);
     if (!snap.exists()) throw new Error('Không tìm thấy sinh viên.');
+    if (snap.data().role !== 'student') throw new Error('Chỉ được điều chỉnh điểm của Sinh viên.');
 
     applyTrustScoreDeltaInTx({
       tx,
@@ -970,33 +1084,4 @@ export async function adjustTrustScoreByAdmin(
       nowServer: serverTimestamp(),
     });
   });
-}
-
-export async function seedDefaultMasterData(): Promise<void> {
-  const batch = writeBatch(db);
-  for (const c of DEFAULT_CATEGORIES) {
-    batch.set(doc(db, 'categories', c.id), {
-      category_name: c.category_name,
-      description: c.description,
-      display_order: c.display_order,
-      is_active: c.is_active,
-    });
-  }
-  for (const s of DEFAULT_SUBJECTS) {
-    batch.set(doc(db, 'subjects', s.id), {
-      subject_code: s.subject_code,
-      subject_name: s.subject_name,
-      faculty: s.faculty,
-      is_active: s.is_active,
-    });
-  }
-  for (const loc of DEFAULT_MEETUP_LOCATIONS) {
-    batch.set(doc(db, 'meetup_locations', loc.id), {
-      location_name: loc.location_name,
-      campus: loc.campus,
-      landmark_description: loc.landmark_description,
-      is_active: loc.is_active,
-    });
-  }
-  await batch.commit();
 }

@@ -18,18 +18,20 @@ import {
   ensureStudentSupportChat,
   markSupportChatReadByStaff,
   markSupportChatReadByStudent,
+  deleteOwnSupportMessage,
   sendStaffReplyToSupport,
   sendStudentMessageToSupport,
   updateSupportChatStatusByStaff,
 } from '../lib/supportChatService';
 import {
   hasSupportChatAccess,
+  DELETED_SUPPORT_MESSAGE_TEXT,
   normalizeSupportChatDoc,
   normalizeSupportMessageDoc,
-  ROLE_SHORT_LABELS,
   SupportChatDoc,
   SupportEscalationReason,
   SupportMessageDoc,
+  SupportMessageReplyPreview,
   toDateSafe,
   HoldDoc,
   normalizeHoldDoc,
@@ -41,20 +43,25 @@ import {
   CheckCircle,
   CheckCircle2,
   Clock,
+  Copy,
   Headset,
   Lock,
   MessageCircle,
   RotateCcw,
+  Reply,
   Search,
   Send,
   ShieldCheck,
   Sparkles,
+  Trash2,
   User as UserIcon,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { HoldChatPanel } from './HoldChatPanel';
 
 type StaffFilterTab = 'needs_human' | 'resolved' | 'all';
+type ReplyTarget = SupportMessageReplyPreview & { text: string };
 
 interface HoldChatPreview {
   sender_uid: string;
@@ -85,6 +92,20 @@ function formatChatTime(chat: SupportChatDoc): string {
   return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 }
 
+function UnreadCountBadge({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span
+      role="status"
+      aria-label={`${count} tin nhắn chưa đọc`}
+      title={`${count} tin nhắn chưa đọc`}
+      className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-blue-600 px-1.5 text-[10px] font-bold leading-none text-white"
+    >
+      {count > 9 ? '9+' : count}
+    </span>
+  );
+}
+
 export const Messages: React.FC<{
   onLoginRequest?: () => void;
   embeddedInDashboard?: boolean;
@@ -98,22 +119,8 @@ export const Messages: React.FC<{
 }) => {
   const { user, profile } = useAuth();
   const canManageSupport = hasSupportChatAccess(profile);
-  const isUnprivilegedManager =
-    profile?.role === 'manager' && profile?.status === 'active' && !canManageSupport;
 
-  // Admin (hoặc Manager được Admin cấp quyền) có thể xem Hộp thư hỗ trợ hoặc chat thử góc nhìn SV
-  const [viewMode, setViewMode] = useState<'staff' | 'student'>(
-    canManageSupport ? 'staff' : 'student'
-  );
-  useEffect(() => {
-    setViewMode(canManageSupport ? 'staff' : 'student');
-  }, [canManageSupport]);
-
-  const effectiveMode: 'staff' | 'student' = canManageSupport
-    ? embeddedInDashboard
-      ? 'staff'
-      : viewMode
-    : 'student';
+  const effectiveMode: 'staff' | 'student' = canManageSupport ? 'staff' : 'student';
 
   // --- State cho Chế độ Sinh viên ---
   const [studentChat, setStudentChat] = useState<SupportChatDoc | null>(null);
@@ -141,6 +148,8 @@ export const Messages: React.FC<{
 
   // --- State chung ---
   const [inputText, setInputText] = useState('');
+  const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -173,7 +182,7 @@ export const Messages: React.FC<{
         if (snap.exists()) {
           const normalized = normalizeSupportChatDoc(snap.id, snap.data());
           setStudentChat(normalized);
-          if (normalized.unread_by_student > 0) {
+          if (activeHoldChatId === null && normalized.unread_by_student > 0) {
             markSupportChatReadByStudent(user.uid).catch(() => {});
           }
         }
@@ -209,7 +218,7 @@ export const Messages: React.FC<{
       unsubChat();
       unsubMsgs();
     };
-  }, [user, profile, effectiveMode]);
+  }, [user, profile, effectiveMode, activeHoldChatId]);
 
   useEffect(() => {
     if (!user || profile?.role !== 'student' || effectiveMode !== 'student') {
@@ -456,6 +465,24 @@ export const Messages: React.FC<{
   }, [user, canManageSupport, effectiveMode, selectedChatId, selectedStaffChat?.unread_by_staff]);
 
   const activeMessages = effectiveMode === 'staff' ? selectedChatMessages : studentMessages;
+  const replyTargetMessage = replyingTo
+    ? activeMessages.find((message) => message.id === replyingTo.message_id)
+    : undefined;
+  const replyTargetDeleted = replyTargetMessage?.is_deleted === true;
+  const replyPreview = replyingTo
+    ? {
+        message_id: replyingTo.message_id,
+        sender_name: replyingTo.sender_name,
+      }
+    : null;
+  const replyPreviewText = replyTargetDeleted
+    ? DELETED_SUPPORT_MESSAGE_TEXT
+    : replyTargetMessage?.text || replyingTo?.text || '';
+
+  useEffect(() => {
+    setReplyingTo(null);
+    setInputText('');
+  }, [effectiveMode, selectedChatId, activeHoldChatId]);
 
   // Tự cuộn xuống tin nhắn mới nhất
   useEffect(() => {
@@ -471,6 +498,10 @@ export const Messages: React.FC<{
     }
     return DEFAULT_STUDENT_QUICK_REPLIES;
   }, [studentMessages]);
+  const visibleStudentQuickReplies =
+    profile?.role === 'student'
+      ? studentQuickReplies
+      : studentQuickReplies.filter((reply) => !reply.toLowerCase().includes('gặp ban hỗ trợ'));
 
   const handleSendStudentText = async (rawText: string) => {
     if (!profile || sending) return;
@@ -479,8 +510,9 @@ export const Messages: React.FC<{
     setSending(true);
     setErrorMsg('');
     try {
-      await sendStudentMessageToSupport(profile, trimmed, studentChat?.status);
+      await sendStudentMessageToSupport(profile, trimmed, studentChat?.status, replyPreview);
       setInputText('');
+      setReplyingTo(null);
     } catch (err) {
       setErrorMsg(formatUserError(err, 'Không thể gửi tin nhắn. Vui lòng thử lại.'));
     } finally {
@@ -495,12 +527,48 @@ export const Messages: React.FC<{
     setSending(true);
     setErrorMsg('');
     try {
-      await sendStaffReplyToSupport(profile, selectedChatId, trimmed);
+      await sendStaffReplyToSupport(profile, selectedChatId, trimmed, replyPreview);
       setInputText('');
+      setReplyingTo(null);
     } catch (err) {
       setErrorMsg(formatUserError(err, 'Không thể gửi phản hồi cho sinh viên.'));
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleCopyMessage = async (message: SupportMessageDoc) => {
+    if (message.is_deleted) return;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Trình duyệt hiện không hỗ trợ sao chép vào clipboard.');
+      }
+      await navigator.clipboard.writeText(message.text);
+      setCopiedMessageId(message.id);
+      window.setTimeout(() => {
+        setCopiedMessageId((current) => (current === message.id ? null : current));
+      }, 1500);
+    } catch (err) {
+      setErrorMsg(formatUserError(err, 'Không thể sao chép tin nhắn. Hãy thử lại.'));
+    }
+  };
+
+  const handleDeleteMessage = async (message: SupportMessageDoc) => {
+    if (!profile || !selectedChatId && effectiveMode === 'staff') return;
+    if (message.sender_uid !== profile.uid || message.sender_type === 'bot') return;
+    const confirmed = window.confirm(
+      'Xóa tin nhắn này cho cả hai bên? Nội dung sẽ được thay bằng “Tin nhắn đã bị xóa”.'
+    );
+    if (!confirmed) return;
+
+    setErrorMsg('');
+    try {
+      const chatId = effectiveMode === 'staff' ? selectedChatId : profile.uid;
+      if (!chatId) return;
+      await deleteOwnSupportMessage(profile, chatId, message.id);
+      if (replyingTo?.message_id === message.id) setReplyingTo(null);
+    } catch (err) {
+      setErrorMsg(formatUserError(err, 'Không thể xóa tin nhắn. Vui lòng thử lại.'));
     }
   };
 
@@ -590,72 +658,6 @@ export const Messages: React.FC<{
       exit={{ opacity: 0, y: -12 }}
       className="space-y-4"
     >
-      {/* Thanh chuyển chế độ chỉ hiển thị cho Admin hoặc Manager được Admin cấp quyền */}
-      {!embeddedInDashboard && canManageSupport && profile && (
-        <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <ShieldCheck size={18} />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-slate-900">
-                Kênh Hỗ Trợ Phân Quyền ({ROLE_SHORT_LABELS[profile.role]})
-              </p>
-              <p className="text-[11px] text-slate-500">
-                Quản lý hội thoại của Chatbot với sinh viên; tự động đánh dấu Đã xong sau khi bạn phản hồi.
-              </p>
-            </div>
-          </div>
-
-          <div className="inline-flex bg-slate-100 p-1 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setViewMode('staff')}
-              className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer',
-                effectiveMode === 'staff'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              )}
-            >
-              <Headset size={14} />
-              Hộp thư Hỗ trợ
-              {needsHumanCount > 0 && (
-                <span className="ml-1 px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500 text-white font-bold">
-                  {needsHumanCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('student')}
-              className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer',
-                effectiveMode === 'student'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              )}
-            >
-              <Bot size={14} />
-              Chat thử với Bot (Góc nhìn SV)
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Thông báo bảo mật cho Manager chưa được Admin cấp quyền xem hộp thư */}
-      {isUnprivilegedManager && (
-        <div className="bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-2xl px-4 py-3 text-xs flex items-start gap-2.5">
-          <Lock size={16} className="text-indigo-600 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-bold">Chế độ bảo mật Manager</p>
-            <p className="text-indigo-800 mt-0.5">
-              Tài khoản Manager mặc định không có quyền xem cuộc trò chuyện của những người khác để đảm bảo bảo mật. Chỉ Admin mới có thể cấp quyền này cho bạn trong Admin Dashboard. Hiện tại bạn chỉ có thể dùng phòng chat hỗ trợ cá nhân của chính mình.
-            </p>
-          </div>
-        </div>
-      )}
-
       {errorMsg && (
         <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-xs font-medium flex items-center gap-2">
           <AlertTriangle size={16} className="shrink-0" />
@@ -754,7 +756,7 @@ export const Messages: React.FC<{
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto">
+              <div className="flex-1 overflow-y-auto p-2 space-y-2 bg-slate-50/50">
                 {staffLoading ? (
                   <p className="text-xs text-slate-400 text-center py-8">
                     Đang tải hộp thư hỗ trợ...
@@ -776,15 +778,19 @@ export const Messages: React.FC<{
                 ) : (
                   filteredStaffChats.map((conv) => {
                     const isNeedsHuman = conv.status === 'needs_human';
+                    const isUnread = conv.unread_by_staff > 0;
                     return (
                       <button
                         key={conv.id}
                         type="button"
                         onClick={() => setSelectedChatId(conv.id)}
                         className={cn(
-                          'w-full flex items-start gap-3 px-4 py-3.5 border-b border-slate-100 transition text-left cursor-pointer',
-                          selectedChatId === conv.id ? 'bg-slate-100/90' : 'hover:bg-slate-50',
-                          isNeedsHuman && selectedChatId !== conv.id && 'bg-amber-50/40'
+                          'w-full flex items-start gap-3 rounded-xl border px-3 py-3.5 transition text-left cursor-pointer',
+                          selectedChatId === conv.id
+                            ? 'border-blue-300 bg-blue-50 shadow-sm'
+                            : isNeedsHuman
+                            ? 'border-amber-200 bg-amber-50/60 hover:bg-amber-50'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
                         )}
                       >
                         <div className="relative shrink-0">
@@ -796,20 +802,23 @@ export const Messages: React.FC<{
                           >
                             {conv.student_name?.[0]?.toUpperCase() || 'S'}
                           </div>
-                          {conv.unread_by_staff > 0 && (
-                            <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center border-2 border-white">
-                              {conv.unread_by_staff}
-                            </span>
-                          )}
                         </div>
 
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-1">
-                            <span className="text-xs font-bold text-slate-900 truncate">
+                            <span
+                              className={cn(
+                                'text-xs text-slate-900 truncate',
+                                isUnread ? 'font-extrabold' : 'font-medium'
+                              )}
+                            >
                               {conv.student_name}
                             </span>
-                            <span className="text-[10px] text-slate-400 shrink-0">
-                              {formatChatTime(conv)}
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[10px] text-slate-400">
+                                {formatChatTime(conv)}
+                              </span>
+                              <UnreadCountBadge count={conv.unread_by_staff} />
                             </span>
                           </div>
 
@@ -835,11 +844,21 @@ export const Messages: React.FC<{
                           </div>
 
                           {isNeedsHuman && conv.last_unanswered_question ? (
-                            <p className="text-[11px] text-amber-900 font-medium truncate mt-1">
+                            <p
+                              className={cn(
+                                'text-[11px] truncate mt-1',
+                                isUnread ? 'text-amber-900 font-semibold' : 'text-amber-800'
+                              )}
+                            >
                               “{conv.last_unanswered_question}”
                             </p>
                           ) : (
-                            <p className="text-[11px] text-slate-500 truncate mt-1">
+                            <p
+                              className={cn(
+                                'text-[11px] truncate mt-1',
+                                isUnread ? 'text-slate-800 font-semibold' : 'text-slate-500'
+                              )}
+                            >
                               {conv.last_message_text}
                             </p>
                           )}
@@ -875,9 +894,12 @@ export const Messages: React.FC<{
                       <Bot size={20} />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-slate-900">
-                        Trợ lý UniExchange
-                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-900">
+                          Trợ lý UniExchange
+                        </p>
+                        <UnreadCountBadge count={studentChat?.unread_by_student ?? 0} />
+                      </div>
                       <p className="text-[11px] text-slate-500">
                         Bot tự động &amp; Ban Hỗ Trợ
                       </p>
@@ -907,7 +929,7 @@ export const Messages: React.FC<{
                     <h3 className="text-xs font-bold text-slate-800">Tin nhắn giao dịch</h3>
                     <span className="text-[10px] text-slate-400">{studentExchangeChats.length}</span>
                   </div>
-                  <div className="flex-1 min-h-0 overflow-y-auto">
+                  <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2 bg-slate-50/50">
                     {studentExchangeChats.length === 0 ? (
                       <p className="px-4 pb-4 text-[11px] text-slate-400">
                         Tin nhắn với người hẹn sẽ xuất hiện ở đây.
@@ -929,6 +951,15 @@ export const Messages: React.FC<{
                             ? 'Tin nhắn gần nhất: Bạn'
                             : `Tin nhắn gần nhất: ${partnerName}`
                           : `${lastMessageFromMe ? 'Bạn: ' : ''}${legacyPreview?.text || ''}`;
+                        const unreadCount =
+                          hold.requester_id === user.uid
+                            ? hold.unread_by_requester
+                            : hold.unread_by_seller;
+                        const legacyUnreadCount =
+                          unreadCount === undefined && lastSenderUid && !lastMessageFromMe ? 1 : 0;
+                        const conversationUnreadCount =
+                          typeof unreadCount === 'number' ? unreadCount : legacyUnreadCount;
+                        const isConversationUnread = conversationUnreadCount > 0;
 
                         return (
                           <button
@@ -936,25 +967,42 @@ export const Messages: React.FC<{
                             type="button"
                             onClick={() => selectHoldChat(hold.id)}
                             className={cn(
-                              'w-full px-4 py-3 border-t border-slate-100 text-left transition',
-                              activeHoldChatId === hold.id ? 'bg-blue-50' : 'hover:bg-slate-50'
+                              'w-full rounded-xl border p-3 text-left transition shadow-sm',
+                              activeHoldChatId === hold.id
+                                ? 'border-blue-300 bg-blue-50'
+                                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
                             )}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-slate-900 truncate">
+                              <span
+                                className={cn(
+                                  'text-xs text-slate-900 truncate',
+                                  isConversationUnread ? 'font-extrabold' : 'font-bold'
+                                )}
+                              >
                                 {partnerName}
                               </span>
-                              <span className="text-[10px] text-slate-400 shrink-0">
-                                {toDateSafe(lastMessageTime).toLocaleTimeString('vi-VN', {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
+                              <span className="flex items-center gap-1.5 shrink-0">
+                                <span className="text-[10px] text-slate-400">
+                                  {toDateSafe(lastMessageTime).toLocaleTimeString('vi-VN', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                                <UnreadCountBadge count={conversationUnreadCount} />
                               </span>
                             </div>
                             <p className="text-[10px] text-slate-500 truncate mt-0.5">
                               {hold.item_title}
                             </p>
-                            <p className="text-[11px] text-slate-500 truncate mt-1">
+                            <p
+                              className={cn(
+                                'text-[11px] truncate mt-1',
+                                isConversationUnread
+                                  ? 'font-semibold text-slate-800'
+                                  : 'text-slate-500'
+                              )}
+                            >
                               {previewText}
                             </p>
                           </button>
@@ -1067,15 +1115,17 @@ export const Messages: React.FC<{
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={sending}
-                    onClick={() => handleSendStudentText('Cho mình gặp nhân viên hỗ trợ')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 hover:bg-slate-50 text-slate-700 transition cursor-pointer disabled:opacity-50"
-                  >
-                    <Headset size={14} className="text-indigo-600" />
-                    Gặp Ban Hỗ Trợ
-                  </button>
+                  {profile?.role === 'student' && (
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => handleSendStudentText('Cho mình gặp nhân viên hỗ trợ')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 hover:bg-slate-50 text-slate-700 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <Headset size={14} className="text-indigo-600" />
+                      Gặp Ban Hỗ Trợ
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -1116,15 +1166,26 @@ export const Messages: React.FC<{
 
                     const isStaffMsg = msg.sender_type === 'staff';
                     const isBotMsg = msg.sender_type === 'bot';
+                    const canDeleteMessage =
+                      msg.sender_uid === user.uid &&
+                      ((effectiveMode === 'student' &&
+                        profile?.role === 'student' &&
+                        msg.sender_type === 'student') ||
+                        (effectiveMode === 'staff' &&
+                          canManageSupport &&
+                          msg.sender_type === 'staff'));
+                    const quotedMessage = msg.reply_to
+                      ? activeMessages.find((message) => message.id === msg.reply_to?.message_id)
+                      : undefined;
 
                     return (
                       <motion.div
                         key={msg.id}
                         initial={{ opacity: 0, y: 6 }}
                         animate={{ opacity: 1, y: 0 }}
-                        className={cn('flex flex-col', isMine ? 'items-end' : 'items-start')}
+                        className={cn('group flex flex-col', isMine ? 'items-end' : 'items-start')}
                       >
-                        <div className="flex items-center gap-1.5 mb-1">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
                           {isBotMsg && <Bot size={12} className="text-emerald-600" />}
                           {isStaffMsg && <ShieldCheck size={12} className="text-indigo-600" />}
                           {msg.sender_type === 'student' && !isMine && (
@@ -1144,21 +1205,87 @@ export const Messages: React.FC<{
                             </span>
                           )}
                           <span className="text-[10px] text-slate-400">{formatMsgTime(msg)}</span>
+                          {!msg.is_deleted && (
+                            <div className="flex items-center gap-0.5 sm:hidden sm:group-hover:flex sm:group-focus-within:flex">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyMessage(msg)}
+                                aria-label="Sao chép tin nhắn"
+                                title={copiedMessageId === msg.id ? 'Đã sao chép' : 'Sao chép'}
+                                className="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                              >
+                                {copiedMessageId === msg.id ? (
+                                  <CheckCircle2 size={14} className="text-emerald-600" />
+                                ) : (
+                                  <Copy size={14} />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReplyingTo({
+                                    message_id: msg.id,
+                                    sender_name: msg.sender_name,
+                                    text: msg.text,
+                                  })
+                                }
+                                aria-label="Trả lời tin nhắn"
+                                title="Trả lời"
+                                className="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                              >
+                                <Reply size={14} />
+                              </button>
+                              {canDeleteMessage && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteMessage(msg)}
+                                  aria-label="Xóa tin nhắn của bạn"
+                                  title="Xóa cho cả hai bên"
+                                  className="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
 
-                        <div
-                          className={cn(
-                            'max-w-[78%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-line',
-                            isMine
-                              ? 'bg-slate-900 text-white rounded-br-sm'
-                              : isStaffMsg
-                              ? 'bg-indigo-50 border border-indigo-200 text-slate-800 rounded-bl-sm shadow-sm'
-                              : msg.needs_human
-                              ? 'bg-amber-50 border border-amber-200 text-amber-950 rounded-bl-sm shadow-sm'
-                              : 'bg-white border border-slate-200 text-slate-700 rounded-bl-sm shadow-sm'
-                          )}
-                        >
-                          {msg.text}
+                        <div className="max-w-[78%]">
+                          <div
+                            className={cn(
+                              'rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-line break-words',
+                              isMine
+                                ? 'bg-slate-900 text-white rounded-br-sm'
+                                : isStaffMsg
+                                ? 'bg-indigo-50 border border-indigo-200 text-slate-800 rounded-bl-sm shadow-sm'
+                                : msg.needs_human
+                                ? 'bg-amber-50 border border-amber-200 text-amber-950 rounded-bl-sm shadow-sm'
+                                : 'bg-white border border-slate-200 text-slate-700 rounded-bl-sm shadow-sm',
+                              msg.is_deleted && 'italic opacity-75'
+                            )}
+                          >
+                            {msg.reply_to && (
+                              <div
+                                className={cn(
+                                  'mb-2 rounded-lg border-l-2 px-2.5 py-1.5 text-xs',
+                                  isMine
+                                    ? 'border-white/40 bg-white/10 text-white/80'
+                                    : 'border-slate-400 bg-slate-100/80 text-slate-600'
+                                )}
+                              >
+                                <p className="font-semibold">{msg.reply_to.sender_name}</p>
+                                <p className="line-clamp-2 opacity-80">
+                                  {!quotedMessage
+                                    ? 'Tin nhắn gốc không còn khả dụng'
+                                    : quotedMessage.is_deleted
+                                    ? DELETED_SUPPORT_MESSAGE_TEXT
+                                    : quotedMessage.text}
+                                </p>
+                              </div>
+                            )}
+                            <p>{msg.is_deleted ? DELETED_SUPPORT_MESSAGE_TEXT : msg.text}</p>
+                          </div>
+
                         </div>
                       </motion.div>
                     );
@@ -1174,7 +1301,7 @@ export const Messages: React.FC<{
                 <Sparkles size={12} />
                 Gợi ý:
               </span>
-              {(effectiveMode === 'staff' ? STAFF_QUICK_REPLIES : studentQuickReplies).map(
+              {(effectiveMode === 'staff' ? STAFF_QUICK_REPLIES : visibleStudentQuickReplies).map(
                 (reply) => (
                   <button
                     key={reply}
@@ -1196,37 +1323,59 @@ export const Messages: React.FC<{
             </div>
 
             {/* Ô nhập tin nhắn */}
-            <div className="px-5 py-3 border-t border-slate-200 flex items-center gap-3 bg-white shrink-0">
-              <input
-                type="text"
-                disabled={sending}
-                placeholder={
-                  effectiveMode === 'staff'
-                    ? `Nhập phản hồi cho ${selectedStaffChat?.student_name || 'sinh viên'} (gửi xong tự động đánh dấu Đã xong)...`
-                    : 'Nhập câu hỏi cho Chatbot UniExchange... (Nhấn Enter để gửi)'
-                }
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                onKeyDown={handleKeyDown}
-                className="flex-1 text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:ring-2 focus:ring-slate-300 bg-slate-50 disabled:opacity-60"
-              />
-              <button
-                type="button"
-                onClick={() =>
-                  effectiveMode === 'staff'
-                    ? handleSendStaffText(inputText)
-                    : handleSendStudentText(inputText)
-                }
-                disabled={!inputText.trim() || sending}
-                className={cn(
-                  'w-10 h-10 rounded-xl flex items-center justify-center transition shrink-0',
-                  inputText.trim() && !sending
-                    ? 'bg-slate-900 text-white hover:bg-slate-800 cursor-pointer'
-                    : 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                )}
-              >
-                <Send size={16} />
-              </button>
+            <div className="border-t border-slate-200 bg-white shrink-0">
+              {replyPreview && (
+                <div className="mx-5 mt-3 flex items-start justify-between gap-3 rounded-lg border-l-2 border-indigo-500 bg-slate-50 px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-slate-700">
+                      Đang trả lời {replyPreview.sender_name}
+                    </p>
+                    <p className="text-xs text-slate-500 truncate">{replyPreviewText}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyingTo(null)}
+                    disabled={sending}
+                    aria-label="Hủy trả lời"
+                    title="Hủy trả lời"
+                    className="w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-200 disabled:opacity-50"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+              <div className="px-5 py-3 flex items-center gap-3">
+                <input
+                  type="text"
+                  disabled={sending}
+                  placeholder={
+                    effectiveMode === 'staff'
+                      ? `Nhập phản hồi cho ${selectedStaffChat?.student_name || 'sinh viên'} (gửi xong tự động đánh dấu Đã xong)...`
+                      : 'Nhập câu hỏi cho Chatbot UniExchange... (Nhấn Enter để gửi)'
+                  }
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  className="flex-1 text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:ring-2 focus:ring-slate-300 bg-slate-50 disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    effectiveMode === 'staff'
+                      ? handleSendStaffText(inputText)
+                      : handleSendStudentText(inputText)
+                  }
+                  disabled={!inputText.trim() || sending}
+                  className={cn(
+                    'w-10 h-10 rounded-xl flex items-center justify-center transition shrink-0',
+                    inputText.trim() && !sending
+                      ? 'bg-slate-900 text-white hover:bg-slate-800 cursor-pointer'
+                      : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                  )}
+                >
+                  <Send size={16} />
+                </button>
+              </div>
             </div>
           </div>
         )}

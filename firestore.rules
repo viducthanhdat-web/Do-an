@@ -17,7 +17,8 @@ rules_version = '2';
 //    - role: 'student' | 'manager' | 'admin' (required, immutable for non-admins)
 //    - current_trust_score: int (required, 100 on create, 0..200)
 //    - status: 'active' | 'locked' | 'suspended' | 'banned' | 'disabled' (required, 'active' on create)
-//    - hold_locked_until: timestamp | string | null (optional)
+//    - hold_locked_until: timestamp | string | null (optional; Hold-only restriction)
+//    - suspended_until: timestamp | null (optional; account suspension expiry)
 //    - last_trust_ref_id: string | null (optional, <= 128 chars)
 //    - created_at: timestamp (required, immutable, == request.time on create)
 //    - updated_at: timestamp (required, == request.time on write)
@@ -85,6 +86,7 @@ rules_version = '2';
 //    - requester_id: string (required, == request.auth.uid on create, != seller_id)
 //    - requester_summary: map | null (optional, <= 10 keys)
 //    - meetup_summary: map | string | null (optional, <= 10 keys if map; proposed_time <= hold_expires_at if timestamp)
+//    - price_change: map | null (optional; integer proposal 1..1000000000, seller proposal and requester decision)
 //    - hold_start_time: timestamp (required)
 //    - hold_expires_at: timestamp (required, > hold_start_time, <= hold_start_time + 49h)
 //    - hold_status: 'active' | 'cancelled' | 'converted' | 'expired' (required)
@@ -96,7 +98,7 @@ rules_version = '2';
 //     - sender_uid: string (required, == request.auth.uid)
 //     - text: string (required, 1..1000 chars)
 //     - created_at: timestamp (required, == request.time)
-//     - students in the hold may read/write; Admin may read; Manager cannot access
+//     - only active student participants in the hold may read/write
 //
 // 9. /meetups/{meetupId}
 //    - hold_id: string (required)
@@ -207,20 +209,13 @@ service cloud.firestore {
       return isSignedIn() && userDoc != null && userDoc.data.get('status', 'active') == 'active';
     }
 
-    function isContactBlacklisted(kind, value) {
-      return exists(
-        /databases/$(database)/documents/blacklisted_contacts/$(kind + '_' + value)
-      );
-    }
-
-    function isRequestContactAllowed(data) {
-      return (!('email' in request.auth.token) ||
-              !isContactBlacklisted('email', request.auth.token.email.lower())) &&
-             (!('phone_number' in request.auth.token) ||
-              !isContactBlacklisted('phone', request.auth.token.phone_number)) &&
-             !isContactBlacklisted('email', data.email.lower()) &&
-             (data.phone_number == '' ||
-              !isContactBlacklisted('phone', data.phone_number));
+    function isActiveStudent() {
+      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return isSignedIn() &&
+             userDoc != null &&
+             userDoc.data.get('role', '') == 'student' &&
+             userDoc.data.get('status', 'active') == 'active' &&
+             !isStaff();
     }
 
     function isItemSeller(itemId) {
@@ -296,7 +291,7 @@ service cloud.firestore {
       let allowed = [
         'uid', 'student_id_code', 'email', 'full_name', 'phone_number',
         'avatar_url', 'role', 'can_manage_support_chats', 'current_trust_score', 'status',
-        'hold_locked_until', 'last_trust_ref_id', 'account_deleted', 'is_blacklisted',
+        'hold_locked_until', 'suspended_until', 'last_trust_ref_id', 'account_deleted', 'is_blacklisted',
         'created_at', 'updated_at'
       ];
       return hasRequiredFields(data, required) &&
@@ -309,7 +304,7 @@ service cloud.firestore {
              isOptionalNullableString(data, 'avatar_url', 200000) &&
              data.role in ['student', 'manager', 'admin'] &&
              (!('can_manage_support_chats' in data) || data.can_manage_support_chats is bool) &&
-             data.current_trust_score is int && data.current_trust_score >= 0 && data.current_trust_score <= 1000 &&
+             data.current_trust_score is int && data.current_trust_score >= 0 && data.current_trust_score <= 200 &&
              data.status in ['active', 'locked', 'suspended', 'banned', 'disabled'] &&
              (!('account_deleted' in data) || data.account_deleted is bool) &&
              (!('is_blacklisted' in data) || data.is_blacklisted is bool) &&
@@ -318,6 +313,8 @@ service cloud.firestore {
              (!('hold_locked_until' in data) || data.hold_locked_until == null ||
               data.hold_locked_until is timestamp ||
               (data.hold_locked_until is string && data.hold_locked_until.size() <= 64)) &&
+             (!('suspended_until' in data) || data.suspended_until == null ||
+              data.suspended_until is timestamp) &&
              isOptionalNullableString(data, 'last_trust_ref_id', 128) &&
              data.created_at is timestamp &&
              data.updated_at is timestamp;
@@ -328,8 +325,8 @@ service cloud.firestore {
       let allowed = ['score_change', 'balance_after', 'event_type', 'reference_id', 'description', 'created_at'];
       return hasRequiredFields(data, required) &&
              hasOnlyAllowedFields(data, allowed) &&
-             data.score_change is int && data.score_change >= -1000 && data.score_change <= 1000 &&
-             data.balance_after is int && data.balance_after >= 0 && data.balance_after <= 1000 &&
+             data.score_change is int && data.score_change >= -100 && data.score_change <= 100 &&
+             data.balance_after is int && data.balance_after >= 0 && data.balance_after <= 200 &&
              data.event_type is string &&
              data.event_type in ['INIT', 'COMPLETE_TX', 'CANCEL_HOLD', 'EXPIRED_HOLD', 'NO_SHOW', 'ADMIN_ADJUST', 'LOCK_HOLD'] &&
              isOptionalNullableString(data, 'reference_id', 128) &&
@@ -413,6 +410,29 @@ service cloud.firestore {
              data.created_at is timestamp;
     }
 
+    function isValidHoldPriceChange(data) {
+      return data is map &&
+             data.keys().hasOnly([
+               'proposed_price', 'status', 'proposed_by', 'proposed_at',
+               'accepted_at', 'rejected_at'
+             ]) &&
+             data.keys().hasAll(['proposed_price', 'status', 'proposed_by', 'proposed_at']) &&
+             data.proposed_price is int &&
+             data.proposed_price >= 1 &&
+             data.proposed_price <= 1000000000 &&
+             data.status in ['pending', 'accepted', 'rejected'] &&
+             isValidId(data.proposed_by) &&
+             data.proposed_at is timestamp &&
+             ((data.status == 'accepted' &&
+               'accepted_at' in data && data.accepted_at is timestamp &&
+               !('rejected_at' in data)) ||
+              (data.status != 'accepted' && !('accepted_at' in data))) &&
+             ((data.status == 'rejected' &&
+               'rejected_at' in data && data.rejected_at is timestamp &&
+               !('accepted_at' in data)) ||
+              (data.status != 'rejected' && !('rejected_at' in data)));
+    }
+
     function isValidHold(data) {
       let required = [
         'item_id', 'item_title', 'seller_id', 'requester_id',
@@ -422,9 +442,10 @@ service cloud.firestore {
       let allowed = [
         'item_id', 'item_title', 'item_type', 'item_price', 'primary_image',
         'seller_id', 'seller_summary', 'requester_id', 'requester_summary',
-        'meetup_summary', 'hold_start_time', 'hold_expires_at', 'hold_status',
+        'meetup_summary', 'price_change', 'hold_start_time', 'hold_expires_at', 'hold_status',
         'cancel_reason', 'last_chat_message_id', 'last_chat_message_sender_uid',
-        'last_chat_message_at', 'created_at', 'updated_at'
+        'last_chat_message_at', 'unread_by_requester', 'unread_by_seller',
+        'created_at', 'updated_at'
       ];
       let hasChatSummary = 'last_chat_message_id' in data ||
                            'last_chat_message_sender_uid' in data ||
@@ -446,6 +467,8 @@ service cloud.firestore {
              (!('meetup_summary' in data) || data.meetup_summary == null ||
               (data.meetup_summary is map && data.meetup_summary.keys().size() <= 10) ||
               (data.meetup_summary is string && data.meetup_summary.size() <= 500)) &&
+             (!('price_change' in data) || data.price_change == null ||
+              isValidHoldPriceChange(data.price_change)) &&
              data.hold_start_time is timestamp &&
              data.hold_expires_at is timestamp &&
              data.hold_expires_at > data.hold_start_time &&
@@ -457,6 +480,12 @@ service cloud.firestore {
               data.meetup_summary.proposed_time <= data.hold_expires_at) &&
              data.hold_status in ['active', 'cancelled', 'converted', 'expired'] &&
              isOptionalNullableString(data, 'cancel_reason', 500) &&
+             (!('unread_by_requester' in data) ||
+              (data.unread_by_requester is int &&
+               data.unread_by_requester >= 0 && data.unread_by_requester <= 1000000)) &&
+             (!('unread_by_seller' in data) ||
+              (data.unread_by_seller is int &&
+               data.unread_by_seller >= 0 && data.unread_by_seller <= 1000000)) &&
              (!hasChatSummary ||
               (data.keys().hasAll([
                  'last_chat_message_id', 'last_chat_message_sender_uid', 'last_chat_message_at'
@@ -606,6 +635,7 @@ service cloud.firestore {
       let itemBefore = get(/databases/$(database)/documents/items/$(data.item_id));
       let itemAfter = getAfter(/databases/$(database)/documents/items/$(data.item_id));
       return requesterDoc != null &&
+             requesterDoc.data.get('role', '') == 'student' &&
              requesterDoc.data.current_trust_score >= 50 &&
              requesterDoc.data.status == 'active' &&
              (requesterDoc.data.get('hold_locked_until', null) == null ||
@@ -645,7 +675,57 @@ service cloud.firestore {
               newData.hold_locked_until >= request.time + duration.value(6, 'd') &&
               newData.hold_locked_until <= request.time + duration.value(8, 'd')) ||
              (newData.current_trust_score >= 50 &&
-              newData.get('hold_locked_until', null) == oldData.get('hold_locked_until', null));
+              (newData.get('hold_locked_until', null) == oldData.get('hold_locked_until', null) ||
+               (newData.get('hold_locked_until', null) == null &&
+                oldData.get('hold_locked_until', null) != null)));
+    }
+
+    function isValidTrustScoreSuspensionTransition(oldData, newData) {
+      return (oldData.status == 'banned' &&
+              newData.status == 'banned' &&
+              newData.get('suspended_until', null) == oldData.get('suspended_until', null)) ||
+             (newData.current_trust_score >= 50 &&
+              newData.status == oldData.status &&
+              newData.get('suspended_until', null) == oldData.get('suspended_until', null)) ||
+             (newData.current_trust_score < 50 &&
+              newData.current_trust_score >= oldData.current_trust_score &&
+              newData.status == oldData.status &&
+              newData.get('suspended_until', null) == oldData.get('suspended_until', null)) ||
+             (newData.current_trust_score < 50 &&
+              newData.current_trust_score < oldData.current_trust_score &&
+              newData.status == 'suspended' &&
+              newData.suspended_until is timestamp &&
+              ((oldData.status == 'suspended' &&
+                oldData.get('suspended_until', null) is timestamp &&
+                oldData.suspended_until > request.time &&
+                newData.suspended_until == oldData.suspended_until) ||
+               (newData.suspended_until >= request.time + duration.value(6, 'd') &&
+                newData.suspended_until <= request.time + duration.value(8, 'd'))));
+    }
+
+    function isValidManagerStatusUpdate(oldData, newData) {
+      return (oldData.status == 'banned' && newData.status == 'banned') ||
+             (oldData.status != 'banned' &&
+              ((newData.status == oldData.status &&
+                newData.get('suspended_until', null) == oldData.get('suspended_until', null)) ||
+               (newData.status == 'active' &&
+                newData.get('suspended_until', null) == null) ||
+               (newData.status == 'suspended' &&
+                newData.suspended_until is timestamp &&
+                newData.suspended_until >= request.time + duration.value(6, 'd') &&
+                newData.suspended_until <= request.time + duration.value(8, 'd'))));
+    }
+
+    function isValidExpiredSuspensionReactivation(oldData, newData) {
+      return oldData.status == 'suspended' &&
+             oldData.suspended_until is timestamp &&
+             oldData.suspended_until <= request.time &&
+             newData.status == 'active' &&
+             newData.get('suspended_until', null) == null &&
+             newData.updated_at == request.time &&
+             newData.diff(oldData).affectedKeys().hasOnly([
+               'status', 'suspended_until', 'updated_at'
+             ]);
     }
 
     function isValidControlledTrustUpdate(userId) {
@@ -657,11 +737,13 @@ service cloud.firestore {
       let expiredLogId = 'EXPIRED_HOLD_' + refId;
       return isSignedIn() &&
              incoming().diff(existing()).affectedKeys().hasOnly([
-               'current_trust_score', 'hold_locked_until', 'last_trust_ref_id', 'updated_at'
+               'current_trust_score', 'hold_locked_until', 'status', 'suspended_until',
+               'last_trust_ref_id', 'updated_at'
              ]) &&
              'last_trust_ref_id' in incoming() &&
              isValidId(incoming().last_trust_ref_id) &&
              incoming().updated_at == request.time &&
+             isValidTrustScoreSuspensionTransition(existing(), incoming()) &&
              holdBefore != null &&
              holdAfter != null &&
              holdBefore.data.hold_status == 'active' &&
@@ -670,7 +752,7 @@ service cloud.firestore {
                (request.auth.uid == holdBefore.data.seller_id &&
                 holdAfter.data.hold_status == 'converted' &&
                 isCappedPlus5(existing().current_trust_score, incoming().current_trust_score) &&
-                incoming().get('hold_locked_until', null) == null &&
+                isValidHoldLockTransition(existing(), incoming()) &&
                 getAfter(/databases/$(database)/documents/users/$(userId)/trust_history/$(completeLogId)) != null) ||
                (request.auth.uid == userId &&
                 holdAfter.data.hold_status == 'cancelled' &&
@@ -726,6 +808,7 @@ service cloud.firestore {
     }
 
     function isValidHoldMeetupUpdate() {
+      let priceChange = existing().get('price_change', null);
       return (isOwner(existing().requester_id) || isOwner(existing().seller_id)) &&
              incoming().hold_status == 'active' &&
              incoming().diff(existing()).affectedKeys().hasOnly(['meetup_summary', 'updated_at']) &&
@@ -744,7 +827,65 @@ service cloud.firestore {
                    existing().meetup_summary.get('buyer_confirmed', false) == true) ||
                   isOwner(existing().requester_id))
                )
-             );
+             ) &&
+             (!('meetup_summary' in incoming()) ||
+              !(incoming().meetup_summary is map) ||
+              incoming().meetup_summary.get('buyer_confirmed', false) != true ||
+              priceChange == null ||
+              !(priceChange is map) ||
+              priceChange.get('status', '') != 'pending');
+    }
+
+    function isValidHoldPriceProposalUpdate() {
+      let proposal = incoming().get('price_change', null);
+      let meetup = existing().get('meetup_summary', null);
+      return isOwner(existing().seller_id) &&
+             existing().hold_status == 'active' &&
+             incoming().hold_status == 'active' &&
+             incoming().updated_at == request.time &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['price_change', 'updated_at']) &&
+             proposal is map &&
+             proposal.status == 'pending' &&
+             proposal.proposed_by == request.auth.uid &&
+             proposal.proposed_at == request.time &&
+             proposal.proposed_price != existing().get('item_price', 0) &&
+             existing().get('item_type', 'sell') == 'sell' &&
+             existing().get('item_price', 0) > 0 &&
+             (meetup == null ||
+              !(meetup is map) ||
+              meetup.get('buyer_confirmed', false) != true);
+    }
+
+    function isValidHoldPriceDecisionUpdate() {
+      let existingProposal = existing().get('price_change', null);
+      let incomingProposal = incoming().get('price_change', null);
+      let meetup = existing().get('meetup_summary', null);
+      return isOwner(existing().requester_id) &&
+             existing().hold_status == 'active' &&
+             incoming().hold_status == 'active' &&
+             incoming().updated_at == request.time &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'price_change', 'item_price', 'updated_at'
+             ]) &&
+             existingProposal is map &&
+             existingProposal.status == 'pending' &&
+             incomingProposal is map &&
+             incomingProposal.proposed_price == existingProposal.proposed_price &&
+             incomingProposal.proposed_by == existing().seller_id &&
+             incomingProposal.proposed_at == existingProposal.proposed_at &&
+             existing().get('item_type', 'sell') == 'sell' &&
+             existing().get('item_price', 0) > 0 &&
+             (meetup == null ||
+              !(meetup is map) ||
+              meetup.get('buyer_confirmed', false) != true) &&
+             ((incomingProposal.status == 'accepted' &&
+               incomingProposal.accepted_at == request.time &&
+               !('rejected_at' in incomingProposal) &&
+               incoming().item_price == existingProposal.proposed_price) ||
+              (incomingProposal.status == 'rejected' &&
+               incomingProposal.rejected_at == request.time &&
+               !('accepted_at' in incomingProposal) &&
+               incoming().get('item_price', null) == existing().get('item_price', null)));
     }
 
     function isValidHoldChatUpdate(holdId) {
@@ -752,20 +893,50 @@ service cloud.firestore {
       let message = getAfter(
         /databases/$(database)/documents/holds/$(holdId)/messages/$(messageId)
       );
+      let validUnreadTransition =
+        (isOwner(existing().requester_id) &&
+         incoming().get('unread_by_requester', 0) == existing().get('unread_by_requester', 0) &&
+         incoming().get('unread_by_seller', 0) == existing().get('unread_by_seller', 0) + 1) ||
+        (isOwner(existing().seller_id) &&
+         incoming().get('unread_by_seller', 0) == existing().get('unread_by_seller', 0) &&
+         incoming().get('unread_by_requester', 0) == existing().get('unread_by_requester', 0) + 1);
       return isSignedIn() &&
              (isOwner(existing().requester_id) || isOwner(existing().seller_id)) &&
              existing().hold_status == 'active' &&
              incoming().hold_status == 'active' &&
              incoming().diff(existing()).affectedKeys().hasOnly([
                'last_chat_message_id', 'last_chat_message_sender_uid',
-               'last_chat_message_at', 'updated_at'
+               'last_chat_message_at', 'unread_by_requester', 'unread_by_seller',
+               'updated_at'
              ]) &&
+             validUnreadTransition &&
              incoming().last_chat_message_sender_uid == request.auth.uid &&
              incoming().last_chat_message_at == request.time &&
              incoming().updated_at == request.time &&
              message != null &&
              message.data.get('sender_uid', '') == request.auth.uid &&
              message.data.get('created_at', null) == request.time;
+    }
+
+    function isValidHoldUnreadReadUpdate() {
+      return isActiveStudent() && (
+               (isOwner(existing().requester_id) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['unread_by_requester']) &&
+                incoming().get('unread_by_requester', 0) == 0 &&
+                (existing().get('unread_by_requester', 0) > 0 ||
+                 (!('unread_by_requester' in existing()) &&
+                  'last_chat_message_id' in existing() &&
+                  'last_chat_message_sender_uid' in existing() &&
+                  existing().get('last_chat_message_sender_uid', '') != request.auth.uid))) ||
+               (isOwner(existing().seller_id) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['unread_by_seller']) &&
+                incoming().get('unread_by_seller', 0) == 0 &&
+                (existing().get('unread_by_seller', 0) > 0 ||
+                 (!('unread_by_seller' in existing()) &&
+                  'last_chat_message_id' in existing() &&
+                  'last_chat_message_sender_uid' in existing() &&
+                  existing().get('last_chat_message_sender_uid', '') != request.auth.uid)))
+             );
     }
 
     function isValidHoldStateSync(holdId) {
@@ -810,6 +981,8 @@ service cloud.firestore {
     function isValidAtomicTransactionCreate() {
       let holdBefore = get(/databases/$(database)/documents/holds/$(incoming().hold_id));
       let holdAfter = getAfter(/databases/$(database)/documents/holds/$(incoming().hold_id));
+      let itemBefore = get(/databases/$(database)/documents/items/$(incoming().item_id));
+      let holdPrice = holdAfter.data.get('item_price', null);
       return incoming().seller_id == request.auth.uid &&
              incoming().current_status == 'completed' &&
              'completed_at' in incoming() &&
@@ -818,9 +991,22 @@ service cloud.firestore {
              holdAfter != null &&
              holdBefore.data.hold_status == 'active' &&
              holdAfter.data.hold_status == 'converted' &&
+             (!('price_change' in holdAfter.data) ||
+              !(holdAfter.data.price_change is map) ||
+              holdAfter.data.price_change.get('status', '') != 'pending') &&
              holdBefore.data.item_id == incoming().item_id &&
              holdBefore.data.seller_id == incoming().seller_id &&
-             holdBefore.data.requester_id == incoming().buyer_id;
+             holdBefore.data.requester_id == incoming().buyer_id &&
+             (
+               (holdPrice is number &&
+                incoming().final_amount == holdPrice) ||
+               (holdPrice == null &&
+                (
+                  (itemBefore != null &&
+                   incoming().final_amount == itemBefore.data.get('price', 0)) ||
+                  (itemBefore == null && incoming().final_amount == 0)
+                ))
+             );
     }
 
     // =========================================================================
@@ -837,7 +1023,6 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                     isValidId(userId) &&
                     isValidUser(incoming()) &&
-                    isRequestContactAllowed(incoming()) &&
                     (!('uid' in incoming()) || incoming().uid == userId) &&
                     incoming().current_trust_score == 100 &&
                     incoming().status == 'active' &&
@@ -852,35 +1037,35 @@ service cloud.firestore {
       allow update: if isValidUser(incoming()) && (
                       // Owner updating own editable profile fields only
                       (isOwner(userId) &&
-                       isRequestContactAllowed(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'student_id_code', 'full_name', 'phone_number', 'avatar_url', 'updated_at'
                        ]) &&
                        incoming().updated_at == request.time) ||
+                      (isOwner(userId) &&
+                       isValidExpiredSuspensionReactivation(existing(), incoming())) ||
                       // Controlled trust score delta bound atomically to an active Hold resolution & trust_history log
                       (isSignedIn() &&
                        'last_trust_ref_id' in incoming() &&
                        isValidId(incoming().last_trust_ref_id) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'current_trust_score', 'hold_locked_until', 'last_trust_ref_id', 'updated_at'
+                         'current_trust_score', 'hold_locked_until', 'status', 'suspended_until',
+                         'last_trust_ref_id', 'updated_at'
                        ]) &&
                        incoming().updated_at == request.time &&
                        isValidControlledTrustUpdate(userId)) ||
                       (isDatabaseManager() &&
                        existing().role == 'student' &&
                        incoming().role == 'student' &&
-                       isRequestContactAllowed(incoming()) &&
+                       isValidManagerStatusUpdate(existing(), incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'student_id_code', 'full_name', 'phone_number', 'avatar_url', 'status', 'updated_at'
+                         'student_id_code', 'full_name', 'phone_number', 'avatar_url', 'status',
+                         'suspended_until', 'updated_at'
                        ]) &&
                        incoming().updated_at == request.time) ||
                       (isAdmin() &&
-                       (!existing().get('is_blacklisted', false) || incoming().status != 'active') &&
                        (existing().email != 'viducthanhdat3@gmail.com' ||
                         (incoming().role == 'admin' && incoming().status == 'active' && incoming().email == existing().email)))
                     );
-
-      allow delete: if isAdmin() && existing().email != 'viducthanhdat3@gmail.com';
 
       // 2. Append-only Immutable Trust Score Ledger
       match /trust_history/{logId} {
@@ -903,11 +1088,6 @@ service cloud.firestore {
 
         allow update, delete: if false;
       }
-    }
-
-    match /blacklisted_contacts/{contactId} {
-      allow read: if isAdmin();
-      allow create, update, delete: if false;
     }
 
     // =========================================================================
@@ -949,17 +1129,15 @@ service cloud.firestore {
                   (isSignedIn() && resource.data.seller_id == request.auth.uid) ||
                   isStaff();
 
-      allow create: if isSignedIn() &&
+      allow create: if isActiveStudent() &&
                     isValidId(itemId) &&
                     isValidItem(incoming()) &&
                     incoming().seller_id == request.auth.uid &&
                     incoming().item_status == 'available' &&
                     incoming().get('active_hold_id', null) == null &&
-                    (incoming().moderation_status == 'pending' ||
-                     (incoming().moderation_status == 'approved' && isStaff())) &&
+                    incoming().moderation_status == 'pending' &&
                     incoming().created_at == request.time &&
-                    incoming().updated_at == request.time &&
-                    (isActiveUser() || isAdmin());
+                    incoming().updated_at == request.time;
 
       allow update: if isValidItem(incoming()) && (
                       // Seller editing own item while not held or completed
@@ -1094,15 +1272,19 @@ service cloud.firestore {
                     canRequesterCreateHold(holdId, incoming());
 
       allow update: if isValidHold(incoming()) && (
+                      (isActiveStudent() && isValidHoldUnreadReadUpdate()) ||
                       (isSignedIn() &&
                        existing().hold_status == 'active' &&
                        incoming().updated_at == request.time &&
                        (
                          // Branch A: Active meetup coordination & buyer receipt handshake
                          isValidHoldMeetupUpdate() ||
-                         // Branch B: Direct chat summary updated with its message
+                         // Branch B: Direct chat summary and unread count updated with its message
                          isValidHoldChatUpdate(holdId) ||
-                         // Branch C: Hold resolution (converted | cancelled | expired)
+                         // Branch C: Seller proposes a price; requester accepts or rejects it
+                         isValidHoldPriceProposalUpdate() ||
+                         isValidHoldPriceDecisionUpdate() ||
+                         // Branch D: Hold resolution (converted | cancelled | expired)
                          (incoming().diff(existing()).affectedKeys().hasOnly([
                             'hold_status', 'cancel_reason', 'updated_at'
                           ]) &&
@@ -1141,7 +1323,7 @@ service cloud.firestore {
                  hold.data.get('last_chat_message_at', null) == request.time;
         }
 
-        allow read: if isHoldParticipant() || isAdmin();
+        allow read: if isHoldParticipant();
         allow create: if isHoldParticipant() &&
                       isActiveHold() &&
                       isValidId(messageId) &&
@@ -1283,6 +1465,14 @@ service cloud.firestore {
              data.last_message_sender in ['student', 'bot', 'staff'];
     }
 
+    function isValidSupportReplyPreview(data) {
+      return data is map &&
+             data.keys().hasAll(['message_id', 'sender_name']) &&
+             data.keys().hasOnly(['message_id', 'sender_name']) &&
+             isValidId(data.message_id) &&
+             data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 100;
+    }
+
     function isValidSupportMessageDoc(data) {
       return hasRequiredFields(data, [
                'chat_id', 'sender_type', 'sender_name', 'sender_role', 'text', 'created_at'
@@ -1292,7 +1482,42 @@ service cloud.firestore {
              data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 100 &&
              data.sender_role in ['student', 'manager', 'admin', 'bot'] &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             (!('reply_to' in data) || data.reply_to == null || isValidSupportReplyPreview(data.reply_to)) &&
+             (!('is_deleted' in data) || data.is_deleted == false) &&
+             (!('deleted_by' in data) || data.deleted_by == null) &&
+             (!('deleted_at' in data) || data.deleted_at == null) &&
              data.created_at == request.time;
+    }
+
+    function canDeleteOwnSupportMessage(chatId) {
+      return isSignedIn() && (
+               (isOwner(chatId) &&
+                isActiveStudent() &&
+                resource.data.sender_type == 'student' &&
+                resource.data.sender_uid == request.auth.uid) ||
+               (canAccessAllSupportChats() &&
+                isActiveUser() &&
+                resource.data.sender_type == 'staff' &&
+                resource.data.sender_uid == request.auth.uid)
+             );
+    }
+
+    function isValidSupportMessageTombstoneUpdate(chatId) {
+      return canDeleteOwnSupportMessage(chatId) &&
+             resource.data.get('is_deleted', false) == false &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'text', 'is_deleted', 'deleted_by', 'deleted_at'
+             ]) &&
+             incoming().chat_id == chatId &&
+             incoming().text == 'Tin nhắn đã bị xóa' &&
+             incoming().is_deleted == true &&
+             incoming().deleted_by == request.auth.uid &&
+             incoming().deleted_at == request.time &&
+             incoming().created_at == existing().created_at &&
+             incoming().sender_uid == existing().sender_uid &&
+             incoming().sender_type == existing().sender_type &&
+             incoming().sender_name == existing().sender_name &&
+             incoming().sender_role == existing().sender_role;
     }
 
     match /support_chats/{chatId} {
@@ -1316,6 +1541,20 @@ service cloud.firestore {
                       (canAccessAllSupportChats() &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['unread_by_staff']) &&
                        incoming().unread_by_staff == 0) ||
+                      (isOwner(chatId) &&
+                       isActiveUser() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'last_message_text', 'last_unanswered_question', 'updated_at'
+                       ]) &&
+                       incoming().diff(existing()).affectedKeys().hasAny([
+                         'last_message_text', 'last_unanswered_question'
+                       ]) &&
+                       (incoming().last_message_text == existing().last_message_text ||
+                        incoming().last_message_text == 'Tin nhắn đã bị xóa') &&
+                       (incoming().get('last_unanswered_question', null) == existing().get('last_unanswered_question', null) ||
+                        incoming().get('last_unanswered_question', null) == null) &&
+                       incoming().get('last_message_id', null) == existing().get('last_message_id', null) &&
+                       incoming().updated_at == request.time) ||
                       (isOwner(chatId) &&
                        isActiveUser() &&
                        incoming().resolved_by != 'staff' &&
@@ -1347,7 +1586,8 @@ service cloud.firestore {
                          incoming().sender_role in ['admin', 'manager'])
                       );
 
-        allow update, delete: if false;
+        allow update: if isValidSupportMessageTombstoneUpdate(chatId);
+        allow delete: if false;
       }
     }
   }

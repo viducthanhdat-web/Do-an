@@ -243,7 +243,7 @@ export const getBotReply = (userMessage: string): BotReplyResult => {
       intentId: null,
       escalationReason: 'restricted_scope',
       answer:
-        'Trợ lý tự động chỉ hỗ trợ hướng dẫn các thao tác thuộc quyền Sinh viên (đăng tin, giữ chỗ, lịch hẹn, tài khoản cá nhân) và không có quyền kiểm duyệt bài đăng, can thiệp điểm tín nhiệm hay xử lý khiếu nại/tranh chấp. Yêu cầu của bạn đã được chuyển sang mục "Cần hỗ trợ" để Admin (hoặc Quản lý được ủy quyền) trực tiếp kiểm tra và phản hồi.',
+        'Trợ lý tự động chỉ hỗ trợ hướng dẫn các thao tác thuộc quyền Sinh viên (đăng tin, giữ chỗ, lịch hẹn, tài khoản cá nhân) và không có quyền kiểm duyệt bài đăng, can thiệp điểm tín nhiệm hay xử lý khiếu nại/tranh chấp. Yêu cầu của bạn đã được chuyển sang mục "Cần hỗ trợ" để bộ phận hỗ trợ trực tiếp kiểm tra và phản hồi.',
       quickReplies: DEFAULT_STUDENT_QUICK_REPLIES,
     };
   }
@@ -254,7 +254,7 @@ export const getBotReply = (userMessage: string): BotReplyResult => {
       intentId: null,
       escalationReason: 'human_requested',
       answer:
-        'Mình đã chuyển hội thoại của bạn tới Ban Hỗ Trợ (Admin hoặc Quản lý được ủy quyền). Quản trị viên sẽ xem nội dung và phản hồi trực tiếp cho bạn tại đây trong thời gian sớm nhất.',
+        'Mình đã chuyển hội thoại của bạn tới Ban Hỗ Trợ. Quản trị viên sẽ xem nội dung và phản hồi trực tiếp cho bạn tại đây trong thời gian sớm nhất.',
       quickReplies: DEFAULT_STUDENT_QUICK_REPLIES,
     };
   }
@@ -319,7 +319,7 @@ export const getBotReply = (userMessage: string): BotReplyResult => {
     intentId: null,
     escalationReason: 'unmatched',
     answer:
-      'Câu hỏi này nằm ngoài phạm vi trả lời tự động của Bot. Mình đã đánh dấu hội thoại sang mục "Cần hỗ trợ" để Admin (hoặc Quản lý được ủy quyền) vào giải đáp trực tiếp cho bạn nhé!',
+      'Câu hỏi này nằm ngoài phạm vi trả lời tự động của Bot. Mình đã đánh dấu hội thoại sang mục "Cần hỗ trợ" để bộ phận hỗ trợ giải đáp trực tiếp cho bạn nhé!',
     quickReplies: DEFAULT_STUDENT_QUICK_REPLIES,
   };
 };

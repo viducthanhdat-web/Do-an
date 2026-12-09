@@ -26,7 +26,10 @@ import {
   normalizeUserDoc,
   UserProfile,
 } from '../types/schema';
-import { releaseExpiredHoldsIfAny } from './exchangeService';
+import {
+  reactivateExpiredSuspensionIfNeeded,
+  releaseExpiredHoldsIfAny,
+} from './exchangeService';
 
 interface SignUpPayload {
   email: string;
@@ -117,6 +120,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           role: isDefaultAdmin ? 'admin' : 'student',
           current_trust_score: 100,
           status: 'active',
+          suspended_until: null,
           hold_locked_until: null,
           last_trust_ref_id: null,
           created_at: nowServer,
@@ -166,6 +170,21 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         userRef,
         async (snap) => {
           if (snap.exists()) {
+            const userData = snap.data();
+            const suspendedUntil = userData.suspended_until;
+            if (
+              userData.status === 'suspended' &&
+              suspendedUntil &&
+              typeof suspendedUntil.toMillis === 'function' &&
+              suspendedUntil.toMillis() <= Date.now()
+            ) {
+              try {
+                const reactivated = await reactivateExpiredSuspensionIfNeeded(firebaseUser.uid);
+                if (reactivated) return;
+              } catch (err) {
+                console.error('Error reactivating expired account suspension:', err);
+              }
+            }
             setProfile(normalizeUserDoc(firebaseUser.uid, snap.data(), firebaseUser));
             setLoading(false);
           } else {

@@ -14,6 +14,7 @@ export interface UserProfile {
   is_blacklisted?: boolean;
   current_trust_score: number;
   status: UserStatus;
+  suspended_until?: any | null;
   hold_locked_until: any | null;
   last_trust_ref_id?: string | null;
   created_at: any;
@@ -105,6 +106,16 @@ export interface ModerationLogDoc {
 
 export type HoldStatus = 'active' | 'expired' | 'cancelled' | 'converted';
 export type MeetupStatus = 'proposed' | 'confirmed' | 'rescheduled' | 'cancelled' | 'completed';
+export type HoldPriceChangeStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface HoldPriceChange {
+  proposed_price: number;
+  status: HoldPriceChangeStatus;
+  proposed_by: string;
+  proposed_at: any;
+  accepted_at?: any;
+  rejected_at?: any;
+}
 
 export interface HoldDoc {
   id: string;
@@ -112,6 +123,7 @@ export interface HoldDoc {
   item_title: string;
   item_type?: ItemType;
   item_price?: number;
+  price_change?: HoldPriceChange;
   primary_image?: string;
   seller_id: string;
   seller_summary?: {
@@ -140,6 +152,8 @@ export interface HoldDoc {
   last_chat_message_id?: string;
   last_chat_message_sender_uid?: string;
   last_chat_message_at?: any;
+  unread_by_requester?: number;
+  unread_by_seller?: number;
   created_at: any;
   updated_at: any;
 }
@@ -265,8 +279,8 @@ export const ROLE_SHORT_LABELS: Record<UserRole, string> = {
 };
 
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
-  admin: 'Toàn quyền hệ thống: quản lý tài khoản và role, tạo/xóa tài khoản, danh sách đen, kiểm duyệt bài, điểm tín nhiệm và toàn bộ hộp thư hỗ trợ.',
-  manager: 'Quản lý nội dung và hồ sơ Sinh viên. Không được đổi role, xóa tài khoản hay quản lý danh sách đen. Mặc định KHÔNG xem được cuộc trò chuyện của người khác (chỉ xem khi được Admin cấp quyền).',
+  admin: 'Toàn quyền hệ thống: quản lý tài khoản và role, kiểm duyệt bài, điểm tín nhiệm và toàn bộ hộp thư hỗ trợ.',
+  manager: 'Quản lý nội dung và hồ sơ Sinh viên. Không được đổi role hoặc điều chỉnh điểm. Mặc định KHÔNG xem được cuộc trò chuyện của người khác (chỉ xem khi được Admin cấp quyền).',
   student: 'Thành viên sàn trao đổi: Đăng chia sẻ học liệu, tìm kiếm, đặt giữ chỗ 24–48h và chỉ xem phòng hỗ trợ cá nhân của chính mình.',
 };
 
@@ -331,6 +345,7 @@ export function normalizeUserDoc(
         ? raw.trustScore
         : 100,
     status: raw?.status || 'active',
+    suspended_until: raw?.suspended_until ?? null,
     hold_locked_until: raw?.hold_locked_until ?? null,
     last_trust_ref_id: raw?.last_trust_ref_id ?? null,
     created_at: raw?.created_at || raw?.createdAt || null,
@@ -364,6 +379,7 @@ export function normalizeHoldDoc(id: string, raw: any): HoldDoc {
     item_title: raw.item_title || raw.itemTitle || 'Vật phẩm học tập',
     item_type: itemType,
     item_price: itemPrice,
+    price_change: raw.price_change || undefined,
     primary_image: raw.primary_image || '',
     seller_id: raw.seller_id || raw.sellerId || '',
     seller_summary: raw.seller_summary || {
@@ -402,6 +418,10 @@ export function normalizeHoldDoc(id: string, raw: any): HoldDoc {
     last_chat_message_id: raw.last_chat_message_id || undefined,
     last_chat_message_sender_uid: raw.last_chat_message_sender_uid || undefined,
     last_chat_message_at: raw.last_chat_message_at ?? undefined,
+    unread_by_requester:
+      typeof raw.unread_by_requester === 'number' ? raw.unread_by_requester : undefined,
+    unread_by_seller:
+      typeof raw.unread_by_seller === 'number' ? raw.unread_by_seller : undefined,
     created_at: raw.created_at || raw.createdAt,
     updated_at: raw.updated_at || raw.created_at,
   };
@@ -468,6 +488,13 @@ export type SupportChatStatus = 'resolved' | 'needs_human';
 export type SupportMessageSenderType = 'student' | 'bot' | 'staff';
 export type SupportEscalationReason = 'unmatched' | 'human_requested' | 'restricted_scope';
 
+export interface SupportMessageReplyPreview {
+  message_id: string;
+  sender_name: string;
+}
+
+export const DELETED_SUPPORT_MESSAGE_TEXT = 'Tin nhắn đã bị xóa';
+
 export interface SupportChatDoc {
   id: string;
   student_id: string;
@@ -484,6 +511,7 @@ export interface SupportChatDoc {
   last_unanswered_question?: string | null;
   last_message_text: string;
   last_message_sender: SupportMessageSenderType;
+  last_message_id?: string | null;
   unread_by_staff: number;
   unread_by_student: number;
   created_at: any;
@@ -501,6 +529,10 @@ export interface SupportMessageDoc {
   intent_id?: string | null;
   needs_human?: boolean;
   quick_replies?: string[];
+  reply_to?: SupportMessageReplyPreview | null;
+  is_deleted?: boolean;
+  deleted_by?: string | null;
+  deleted_at?: any;
   client_ts: number;
   created_at: any;
 }
@@ -523,6 +555,7 @@ export function normalizeSupportChatDoc(id: string, raw: any): SupportChatDoc {
     escalation_reason: raw?.escalation_reason ?? null,
     last_unanswered_question: raw?.last_unanswered_question ?? null,
     last_message_text: raw?.last_message_text || '',
+    last_message_id: typeof raw?.last_message_id === 'string' ? raw.last_message_id : null,
     last_message_sender:
       raw?.last_message_sender === 'student' ||
       raw?.last_message_sender === 'bot' ||
@@ -553,6 +586,18 @@ export function normalizeSupportMessageDoc(id: string, raw: any): SupportMessage
     intent_id: raw?.intent_id ?? null,
     needs_human: Boolean(raw?.needs_human),
     quick_replies: Array.isArray(raw?.quick_replies) ? raw.quick_replies : [],
+    reply_to:
+      raw?.reply_to &&
+      typeof raw.reply_to.message_id === 'string' &&
+      typeof raw.reply_to.sender_name === 'string'
+        ? {
+            message_id: raw.reply_to.message_id,
+            sender_name: raw.reply_to.sender_name,
+          }
+        : null,
+    is_deleted: Boolean(raw?.is_deleted),
+    deleted_by: raw?.deleted_by ?? null,
+    deleted_at: raw?.deleted_at ?? null,
     client_ts: typeof raw?.client_ts === 'number' ? raw.client_ts : 0,
     created_at: raw?.created_at || null,
   };

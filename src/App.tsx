@@ -21,12 +21,21 @@ function AppContent() {
   const canAccessStaffPanel = hasStaffAccess(profile);
 
   useEffect(() => {
-    if (!loading && activeTab === 'admin' && !canAccessStaffPanel) {
+    if (
+      !loading &&
+      ((activeTab === 'admin' && !canAccessStaffPanel) ||
+        (profile?.role !== 'student' &&
+          (activeTab === 'my-items' || activeTab === 'my-holds' || activeTab === 'post')))
+    ) {
       setActiveTab('marketplace');
     }
-  }, [loading, activeTab, canAccessStaffPanel]);
+  }, [loading, activeTab, canAccessStaffPanel, profile?.role]);
 
   const handleSetActiveTab = (tab: string) => {
+    if (
+      (tab === 'post' || tab === 'my-items' || tab === 'my-holds') &&
+      profile?.role !== 'student'
+    ) return;
     if (tab !== 'post' || activeTab !== 'post') {
       setEditingItem(null);
     }
@@ -58,11 +67,11 @@ function AppContent() {
             editingItem={editingItem}
             onCancel={() => {
               setEditingItem(null);
-              setActiveTab(editingItem ? 'my-items' : 'marketplace');
+              handleSetActiveTab(editingItem ? 'my-items' : 'marketplace');
             }}
             onSuccess={() => {
               setEditingItem(null);
-              setActiveTab('my-items');
+              handleSetActiveTab('my-items');
             }}
           />
         )}
@@ -88,7 +97,7 @@ function AppContent() {
             key="my-items"
             onEditItem={(item) => {
               setEditingItem(item);
-              setActiveTab('post');
+              handleSetActiveTab('post');
             }}
           />
         )}
@@ -102,7 +111,7 @@ function AppContent() {
             onClose={() => setSelectedItem(null)}
             onViewMyHolds={() => {
               setSelectedItem(null);
-              setActiveTab('my-holds');
+              handleSetActiveTab('my-holds');
             }}
           />
         )}

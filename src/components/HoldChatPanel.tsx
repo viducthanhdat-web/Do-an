@@ -2,11 +2,13 @@ import React, { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   collection,
   doc,
+  increment,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   Timestamp,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { X, Send, MessageCircle, AlertCircle } from 'lucide-react';
@@ -27,7 +29,6 @@ interface HoldChatPanelProps {
   currentUserId: string;
   partnerName: string;
   onClose: () => void;
-  readOnly?: boolean;
   senderNames?: Record<string, string>;
 }
 
@@ -36,7 +37,6 @@ export const HoldChatPanel: React.FC<HoldChatPanelProps> = ({
   currentUserId,
   partnerName,
   onClose,
-  readOnly = false,
   senderNames,
 }) => {
   const [messages, setMessages] = useState<HoldChatMessage[]>([]);
@@ -74,6 +74,33 @@ export const HoldChatPanel: React.FC<HoldChatPanelProps> = ({
     if (container) container.scrollTop = container.scrollHeight;
   }, [messages]);
 
+  useEffect(() => {
+    const unreadField =
+      currentUserId === hold.requester_id ? 'unread_by_requester' : 'unread_by_seller';
+    const unreadCount =
+      unreadField === 'unread_by_requester'
+        ? hold.unread_by_requester
+        : hold.unread_by_seller;
+    const hasLegacyUnread =
+      unreadCount === undefined &&
+      Boolean(hold.last_chat_message_id) &&
+      hold.last_chat_message_sender_uid !== currentUserId;
+    if (!unreadCount && !hasLegacyUnread) return;
+
+    updateDoc(doc(db, 'holds', hold.id), { [unreadField]: 0 }).catch((err) => {
+      logFirestoreError(err, OperationType.WRITE, `holds/${hold.id}`);
+      setError(formatUserError(err, 'Không thể đánh dấu tin nhắn đã đọc.'));
+    });
+  }, [
+    currentUserId,
+    hold.id,
+    hold.last_chat_message_id,
+    hold.last_chat_message_sender_uid,
+    hold.requester_id,
+    hold.unread_by_requester,
+    hold.unread_by_seller,
+  ]);
+
   const handleSend = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = text.trim();
@@ -94,6 +121,8 @@ export const HoldChatPanel: React.FC<HoldChatPanelProps> = ({
         last_chat_message_id: messageRef.id,
         last_chat_message_sender_uid: currentUserId,
         last_chat_message_at: serverTimestamp(),
+        [currentUserId === hold.requester_id ? 'unread_by_seller' : 'unread_by_requester']:
+          increment(1),
         updated_at: serverTimestamp(),
       });
       await batch.commit();
@@ -171,11 +200,9 @@ export const HoldChatPanel: React.FC<HoldChatPanelProps> = ({
           </div>
         )}
 
-        {readOnly || hold.hold_status !== 'active' ? (
+        {hold.hold_status !== 'active' ? (
           <p className="px-4 py-2.5 border-t border-slate-100 text-center text-xs text-slate-500">
-            {readOnly
-              ? 'Chế độ xem giao dịch · Admin chỉ xem được nội dung trao đổi.'
-              : 'Lịch hẹn đã kết thúc · Bạn chỉ có thể xem lại tin nhắn.'}
+            Lịch hẹn đã kết thúc · Bạn chỉ có thể xem lại tin nhắn.
           </p>
         ) : (
           <form onSubmit={handleSend} className="px-5 pt-3 pb-2 border-t border-slate-100 flex items-end gap-2">

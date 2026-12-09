@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   increment,
+  runTransaction,
   serverTimestamp,
   updateDoc,
   writeBatch,
@@ -15,16 +16,33 @@ import {
 } from './chatbotService';
 import {
   hasSupportChatAccess,
+  DELETED_SUPPORT_MESSAGE_TEXT,
+  SupportMessageReplyPreview,
   SupportChatStatus,
   UserProfile,
 } from '../types/schema';
 
 const BOT_DISPLAY_NAME = 'Trợ lý UniExchange (Bot)';
+const supportChatEnsures = new Map<string, Promise<void>>();
 
 /**
  * Đảm bảo mỗi sinh viên có 1 phòng chat hỗ trợ riêng với Bot/Admin (chatId === profile.uid).
  */
-export async function ensureStudentSupportChat(profile: UserProfile): Promise<void> {
+export function ensureStudentSupportChat(profile: UserProfile): Promise<void> {
+  const pendingEnsure = supportChatEnsures.get(profile.uid);
+  if (pendingEnsure) return pendingEnsure;
+
+  const ensurePromise = createStudentSupportChatIfMissing(profile);
+  supportChatEnsures.set(profile.uid, ensurePromise);
+  ensurePromise.catch(() => {
+    if (supportChatEnsures.get(profile.uid) === ensurePromise) {
+      supportChatEnsures.delete(profile.uid);
+    }
+  });
+  return ensurePromise;
+}
+
+async function createStudentSupportChatIfMissing(profile: UserProfile): Promise<void> {
   const chatRef = doc(db, 'support_chats', profile.uid);
   const snap = await getDoc(chatRef);
   if (snap.exists()) return;
@@ -51,6 +69,7 @@ export async function ensureStudentSupportChat(profile: UserProfile): Promise<vo
     last_unanswered_question: null,
     last_message_text: welcomeText,
     last_message_sender: 'bot',
+    last_message_id: welcomeMsgRef.id,
     unread_by_staff: 0,
     unread_by_student: 0,
     created_at: nowServer,
@@ -84,7 +103,8 @@ export async function ensureStudentSupportChat(profile: UserProfile): Promise<vo
 export async function sendStudentMessageToSupport(
   profile: UserProfile,
   text: string,
-  currentChatStatus?: SupportChatStatus
+  currentChatStatus?: SupportChatStatus,
+  replyTo?: SupportMessageReplyPreview | null
 ): Promise<BotReplyResult> {
   if (profile.status !== 'active') {
     throw new Error('Tài khoản đang bị tạm khóa, không thể gửi tin nhắn hỗ trợ.');
@@ -118,6 +138,7 @@ export async function sendStudentMessageToSupport(
     intent_id: null,
     needs_human: !reply.handled,
     quick_replies: [],
+    ...(replyTo ? { reply_to: replyTo } : {}),
     client_ts: nowMs,
     created_at: nowServer,
   });
@@ -145,6 +166,8 @@ export async function sendStudentMessageToSupport(
     student_trust_score: profile.current_trust_score ?? 100,
     last_message_text: reply.answer,
     last_message_sender: 'bot',
+    last_message_id: botMsgRef.id,
+    unread_by_staff: increment(1),
     unread_by_student: 0,
     updated_at: nowServer,
   };
@@ -154,7 +177,6 @@ export async function sendStudentMessageToSupport(
     chatPatch.resolved_by = null;
     chatPatch.escalation_reason = reply.escalationReason ?? 'unmatched';
     chatPatch.last_unanswered_question = trimmed;
-    chatPatch.unread_by_staff = increment(1);
   } else if (!keepNeedsHuman) {
     chatPatch.status = 'resolved';
     chatPatch.resolved_by = 'bot';
@@ -175,7 +197,8 @@ export async function sendStudentMessageToSupport(
 export async function sendStaffReplyToSupport(
   staffProfile: UserProfile,
   chatId: string,
-  text: string
+  text: string,
+  replyTo?: SupportMessageReplyPreview | null
 ): Promise<void> {
   if (!hasSupportChatAccess(staffProfile)) {
     throw new Error('Chỉ Admin hoặc Manager được Admin cấp quyền xem hộp thư hỗ trợ mới có quyền thực hiện thao tác này.');
@@ -202,6 +225,7 @@ export async function sendStaffReplyToSupport(
     intent_id: null,
     needs_human: false,
     quick_replies: [],
+    ...(replyTo ? { reply_to: replyTo } : {}),
     client_ts: Date.now(),
     created_at: nowServer,
   });
@@ -216,12 +240,73 @@ export async function sendStaffReplyToSupport(
     last_unanswered_question: null,
     last_message_text: trimmed,
     last_message_sender: 'staff',
+    last_message_id: staffMsgRef.id,
     unread_by_staff: 0,
     unread_by_student: increment(1),
     updated_at: nowServer,
   });
 
   await batch.commit();
+}
+
+export async function deleteOwnSupportMessage(
+  profile: UserProfile,
+  chatId: string,
+  messageId: string
+): Promise<void> {
+  const isStudent = profile.role === 'student';
+  if (isStudent ? profile.status !== 'active' : !hasSupportChatAccess(profile)) {
+    throw new Error('Bạn không có quyền xóa tin nhắn trong cuộc trò chuyện này.');
+  }
+
+  const chatRef = doc(db, 'support_chats', chatId);
+  const messageRef = doc(db, 'support_chats', chatId, 'messages', messageId);
+
+  await runTransaction(db, async (transaction) => {
+    const chatSnap = await transaction.get(chatRef);
+    const messageSnap = await transaction.get(messageRef);
+    if (!chatSnap.exists() || !messageSnap.exists()) {
+      throw new Error('Không tìm thấy tin nhắn cần xóa.');
+    }
+
+    const message = messageSnap.data();
+    const expectedSenderType = isStudent ? 'student' : 'staff';
+    if (
+      message.chat_id !== chatId ||
+      message.sender_type !== expectedSenderType ||
+      message.sender_uid !== profile.uid
+    ) {
+      throw new Error('Bạn chỉ có thể xóa tin nhắn do chính mình gửi.');
+    }
+    if (message.is_deleted === true) {
+      throw new Error('Tin nhắn này đã được xóa.');
+    }
+
+    const nowServer = serverTimestamp();
+    transaction.update(messageRef, {
+      text: DELETED_SUPPORT_MESSAGE_TEXT,
+      is_deleted: true,
+      deleted_by: profile.uid,
+      deleted_at: nowServer,
+    });
+
+    const chat = chatSnap.data();
+    const isLatestMessage =
+      chat.last_message_id === messageId ||
+      (!chat.last_message_id &&
+        chat.last_message_sender === message.sender_type &&
+        chat.last_message_text === message.text);
+    const shouldClearUnansweredQuestion =
+      message.sender_type === 'student' && chat.last_unanswered_question === message.text;
+    if (isLatestMessage || shouldClearUnansweredQuestion) {
+      const chatPatch: Record<string, unknown> = {
+        updated_at: nowServer,
+      };
+      if (isLatestMessage) chatPatch.last_message_text = DELETED_SUPPORT_MESSAGE_TEXT;
+      if (shouldClearUnansweredQuestion) chatPatch.last_unanswered_question = null;
+      transaction.update(chatRef, chatPatch);
+    }
+  });
 }
 
 /**

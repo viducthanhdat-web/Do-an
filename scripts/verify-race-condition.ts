@@ -694,7 +694,7 @@ async function main() {
   assert.equal(hasStaffAccess(candidate), false);
   console.log('[PASS] Scenario 8: Admin Appoints/Revokes Manager, Root Admin Protection & Active-Status Invariants');
 
-  // Scenario 9: Normalize phone numbers consistently for account creation and blacklisting
+  // Scenario 9: Normalize phone numbers consistently for student profiles
   assert.equal(normalizePhoneNumber('0901 234 567'), '+84901234567');
   assert.equal(normalizePhoneNumber('+84901234567'), '+84901234567');
   assert.throws(() => normalizePhoneNumber('not-a-phone'), /Số điện thoại/);
