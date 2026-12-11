@@ -14,6 +14,7 @@
         "role": { "type": "string", "enum": ["student", "manager", "admin"] },
         "current_trust_score": { "type": "integer", "minimum": 0, "maximum": 200 },
         "status": { "type": "string", "enum": ["active", "locked", "suspended", "banned", "disabled"] },
+        "suspended_until": { "type": ["string", "null"], "format": "date-time" },
         "hold_locked_until": { "type": ["string", "null"], "format": "date-time" },
         "last_trust_ref_id": { "type": ["string", "null"] },
         "created_at": { "type": "string", "format": "date-time" },
@@ -27,7 +28,7 @@
       "type": "object",
       "properties": {
         "score_change": { "type": "integer" },
-        "balance_after": { "type": "integer", "minimum": 0 },
+        "balance_after": { "type": "integer", "minimum": 0, "maximum": 200 },
         "event_type": { "type": "string", "enum": ["INIT", "COMPLETE_TX", "CANCEL_HOLD", "EXPIRED_HOLD", "NO_SHOW", "ADMIN_ADJUST", "LOCK_HOLD"] },
         "reference_id": { "type": ["string", "null"] },
         "description": { "type": "string", "maxLength": 500 },
@@ -111,7 +112,7 @@
     },
     "Hold": {
       "title": "Hold",
-      "description": "Phiên đặt giữ chỗ độc quyền 24–48 giờ cho một vật phẩm.",
+      "description": "Phiên đặt giữ chỗ độc quyền 24–48 giờ cho một vật phẩm và theo dõi tin nhắn chưa đọc của hai bên.",
       "type": "object",
       "properties": {
         "item_id": { "type": "string" },
@@ -124,10 +125,23 @@
         "requester_id": { "type": "string" },
         "requester_summary": { "type": ["object", "null"] },
         "meetup_summary": { "type": ["object", "null"] },
+        "price_change": {
+          "type": ["object", "null"],
+          "properties": {
+            "proposed_price": { "type": "integer", "minimum": 1, "maximum": 1000000000 },
+            "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
+            "proposed_by": { "type": "string" },
+            "proposed_at": { "type": "string", "format": "date-time" },
+            "accepted_at": { "type": "string", "format": "date-time" },
+            "rejected_at": { "type": "string", "format": "date-time" }
+          }
+        },
         "hold_start_time": { "type": "string", "format": "date-time" },
         "hold_expires_at": { "type": "string", "format": "date-time" },
         "hold_status": { "type": "string", "enum": ["active", "cancelled", "converted", "expired"] },
         "cancel_reason": { "type": ["string", "null"] },
+        "unread_by_requester": { "type": "integer", "minimum": 0 },
+        "unread_by_seller": { "type": "integer", "minimum": 0 },
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       },

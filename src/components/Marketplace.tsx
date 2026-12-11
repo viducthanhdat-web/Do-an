@@ -24,6 +24,8 @@ import {
 import { formatDistanceToNow } from 'date-fns';
 import { vi } from 'date-fns/locale';
 import { motion } from 'motion/react';
+import { Pagination } from './Pagination';
+import { usePagination } from '../lib/usePagination';
 
 export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = ({ onSelectItem }) => {
   const [items, setItems] = useState<ItemDoc[]>([]);
@@ -80,6 +82,7 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
 
     return matchesSearch && matchesCategory && matchesPrice && matchesCondition;
   });
+  const { currentPage, pageItems, setCurrentPage } = usePagination(filteredItems);
 
   const categories = [
     { id: 'all', label: 'Tất cả' },
@@ -114,7 +117,10 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
             type="text"
             placeholder="Tìm theo tên sách, mã môn học (VD: INT1313, Giải tích)..."
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setCurrentPage(1);
+            }}
             className="w-full pl-12 pr-4 py-3 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-slate-900 focus:border-transparent outline-none transition-all shadow-sm text-sm font-medium"
           />
         </div>
@@ -123,7 +129,10 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
           {categories.map((cat) => (
             <button
               key={cat.id}
-              onClick={() => setCategoryFilter(cat.id)}
+              onClick={() => {
+                setCategoryFilter(cat.id);
+                setCurrentPage(1);
+              }}
               className={cn(
                 'px-4 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap',
                 categoryFilter === cat.id
@@ -142,7 +151,10 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-black uppercase tracking-wider text-slate-400 mr-1">Hình thức:</span>
           <button
-            onClick={() => setPriceFilter('all')}
+            onClick={() => {
+              setPriceFilter('all');
+              setCurrentPage(1);
+            }}
             className={cn(
               'px-3.5 py-1.5 rounded-full text-xs font-bold transition-all',
               priceFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -151,7 +163,10 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
             Tất cả ({items.length})
           </button>
           <button
-            onClick={() => setPriceFilter(priceFilter === 'gift' ? 'all' : 'gift')}
+            onClick={() => {
+              setPriceFilter(priceFilter === 'gift' ? 'all' : 'gift');
+              setCurrentPage(1);
+            }}
             className={cn(
               'px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5',
               priceFilter === 'gift'
@@ -163,7 +178,10 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
             Tặng miễn phí (0 đồng)
           </button>
           <button
-            onClick={() => setPriceFilter(priceFilter === 'sell' ? 'all' : 'sell')}
+            onClick={() => {
+              setPriceFilter(priceFilter === 'sell' ? 'all' : 'sell');
+              setCurrentPage(1);
+            }}
             className={cn(
               'px-3.5 py-1.5 rounded-full text-xs font-bold transition-all',
               priceFilter === 'sell' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -177,7 +195,10 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
           <span className="text-xs font-black uppercase tracking-wider text-slate-400">Tình trạng:</span>
           <select
             value={conditionFilter}
-            onChange={(e) => setConditionFilter(e.target.value as any)}
+            onChange={(e) => {
+              setConditionFilter(e.target.value as ConditionLevel | 'all');
+              setCurrentPage(1);
+            }}
             className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none"
           >
             <option value="all">Mọi tình trạng</option>
@@ -191,7 +212,7 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
       {/* Items Grid */}
       {filteredItems.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
-          {filteredItems.map((item) => (
+          {pageItems.map((item) => (
             <motion.div
               key={item.id}
               layout
@@ -293,6 +314,11 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
           </p>
         </div>
       )}
+      <Pagination
+        totalItems={filteredItems.length}
+        currentPage={currentPage}
+        onPageChange={setCurrentPage}
+      />
     </div>
   );
 };

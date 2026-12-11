@@ -14,18 +14,28 @@ import { AnimatePresence } from 'motion/react';
 function AppContent() {
   const [activeTab, setActiveTab] = useState('marketplace');
   const [selectedItem, setSelectedItem] = useState<ItemDoc | null>(null);
+  const [selectedHoldChatId, setSelectedHoldChatId] = useState<string | null>(null);
   const [editingItem, setEditingItem] = useState<ItemDoc | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const { profile, loading } = useAuth();
   const canAccessStaffPanel = hasStaffAccess(profile);
 
   useEffect(() => {
-    if (!loading && activeTab === 'admin' && !canAccessStaffPanel) {
+    if (
+      !loading &&
+      ((activeTab === 'admin' && !canAccessStaffPanel) ||
+        (profile?.role !== 'student' &&
+          (activeTab === 'my-items' || activeTab === 'my-holds' || activeTab === 'post')))
+    ) {
       setActiveTab('marketplace');
     }
-  }, [loading, activeTab, canAccessStaffPanel]);
+  }, [loading, activeTab, canAccessStaffPanel, profile?.role]);
 
   const handleSetActiveTab = (tab: string) => {
+    if (
+      (tab === 'post' || tab === 'my-items' || tab === 'my-holds') &&
+      profile?.role !== 'student'
+    ) return;
     if (tab !== 'post' || activeTab !== 'post') {
       setEditingItem(null);
     }
@@ -57,24 +67,37 @@ function AppContent() {
             editingItem={editingItem}
             onCancel={() => {
               setEditingItem(null);
-              setActiveTab(editingItem ? 'my-items' : 'marketplace');
+              handleSetActiveTab(editingItem ? 'my-items' : 'marketplace');
             }}
             onSuccess={() => {
               setEditingItem(null);
-              setActiveTab('my-items');
+              handleSetActiveTab('my-items');
             }}
           />
         )}
         {activeTab === 'messages' && (
-          <Messages key="messages" onLoginRequest={() => setLoginOpen(true)} />
+          <Messages
+            key="messages"
+            onLoginRequest={() => setLoginOpen(true)}
+            selectedHoldChatId={selectedHoldChatId}
+            onHoldChatSelect={setSelectedHoldChatId}
+          />
         )}
-        {activeTab === 'my-holds' && <MyHolds key="my-holds" />}
+        {activeTab === 'my-holds' && (
+          <MyHolds
+            key="my-holds"
+            onOpenChat={(holdId) => {
+              setSelectedHoldChatId(holdId);
+              handleSetActiveTab('messages');
+            }}
+          />
+        )}
         {activeTab === 'my-items' && (
           <MyItems
             key="my-items"
             onEditItem={(item) => {
               setEditingItem(item);
-              setActiveTab('post');
+              handleSetActiveTab('post');
             }}
           />
         )}
@@ -88,7 +111,7 @@ function AppContent() {
             onClose={() => setSelectedItem(null)}
             onViewMyHolds={() => {
               setSelectedItem(null);
-              setActiveTab('my-holds');
+              handleSetActiveTab('my-holds');
             }}
           />
         )}

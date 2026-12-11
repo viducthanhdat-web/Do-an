@@ -1,4 +1,6 @@
 import React from 'react';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
 import {
   Library,
@@ -12,9 +14,9 @@ import {
   MessageCircle,
   CheckCircle2
 } from 'lucide-react';
-import { cn } from '../lib/utils';
+import { cn, logFirestoreError, OperationType } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
-import { hasActiveManagerAccess, ROLE_SHORT_LABELS } from '../types/schema';
+import { hasActiveManagerAccess, hasSupportChatAccess, ROLE_SHORT_LABELS } from '../types/schema';
 import { LoginModal } from './LoginModal';
 import { ProfileModal } from './ProfileModal';
 
@@ -22,10 +24,11 @@ interface SidebarItemProps {
   icon: React.ElementType;
   label: string;
   active?: boolean;
+  badge?: number;
   onClick: () => void;
 }
 
-const SidebarItem = ({ icon: Icon, label, active, onClick }: SidebarItemProps) => (
+const SidebarItem = ({ icon: Icon, label, active, badge, onClick }: SidebarItemProps) => (
   <button
     onClick={onClick}
     className={cn(
@@ -36,7 +39,18 @@ const SidebarItem = ({ icon: Icon, label, active, onClick }: SidebarItemProps) =
     )}
   >
     <Icon size={20} />
-    <span className="font-medium">{label}</span>
+    <span className="font-medium flex-1 text-left">{label}</span>
+    {typeof badge === 'number' && badge > 0 && (
+      <span
+        className={cn(
+          'px-2 py-0.5 rounded-full text-[11px] font-bold leading-none',
+          active ? 'bg-amber-400 text-slate-950' : 'bg-amber-500 text-white'
+        )}
+        aria-label={`${badge} tin nhắn chưa đọc`}
+      >
+        {badge > 9 ? '9+' : badge}
+      </span>
+    )}
   </button>
 );
 
@@ -53,6 +67,100 @@ export const Layout: React.FC<{
   const setIsLoginModalOpen = onLoginOpenChange;
   const [isProfileModalOpen, setIsProfileModalOpen] = React.useState(false);
   const [logoutMessage, setLogoutMessage] = React.useState('');
+  const [supportBadgeCount, setSupportBadgeCount] = React.useState(0);
+  const [requesterHoldUnreadCount, setRequesterHoldUnreadCount] = React.useState(0);
+  const [sellerHoldUnreadCount, setSellerHoldUnreadCount] = React.useState(0);
+  const [avatarSrcOverride, setAvatarSrcOverride] = React.useState<string | null>(null);
+  const canManageSupport = hasSupportChatAccess(profile);
+  const avatarUrl = profile?.avatar_url || user?.photoURL || '';
+  const visibleAvatarUrl = avatarSrcOverride ?? avatarUrl;
+
+  React.useEffect(() => {
+    setAvatarSrcOverride(null);
+  }, [profile?.uid, avatarUrl, user?.photoURL]);
+
+  React.useEffect(() => {
+    if (!user || !profile) {
+      setSupportBadgeCount(0);
+      return;
+    }
+
+    if (canManageSupport) {
+      const unsub = onSnapshot(
+        collection(db, 'support_chats'),
+        (snap) =>
+          setSupportBadgeCount(
+            snap.docs.reduce((total, chat) => {
+              const unread = chat.data().unread_by_staff;
+              return total + (typeof unread === 'number' ? unread : 0);
+            }, 0)
+          ),
+        (err) => logFirestoreError(err, OperationType.LIST, 'support_chats')
+      );
+      return () => unsub();
+    }
+
+    const unsub = onSnapshot(
+      doc(db, 'support_chats', user.uid),
+      (snap) => {
+        const data = snap.data();
+        setSupportBadgeCount(typeof data?.unread_by_student === 'number' ? data.unread_by_student : 0);
+      },
+      (err) => logFirestoreError(err, OperationType.GET, `support_chats/${user.uid}`)
+    );
+    return () => unsub();
+  }, [user, profile, canManageSupport]);
+
+  React.useEffect(() => {
+    if (!user || profile?.role !== 'student') {
+      setRequesterHoldUnreadCount(0);
+      setSellerHoldUnreadCount(0);
+      return;
+    }
+
+    const unsubscribeRequester = onSnapshot(
+      query(collection(db, 'holds'), where('requester_id', '==', user.uid)),
+      (snapshot) =>
+        setRequesterHoldUnreadCount(
+          snapshot.docs.reduce((total, hold) => {
+            const data = hold.data();
+            const unread = data.unread_by_requester;
+            const legacyUnread =
+              typeof data.last_chat_message_id === 'string' &&
+              typeof data.last_chat_message_sender_uid === 'string' &&
+              data.last_chat_message_sender_uid !== user.uid
+                ? 1
+                : 0;
+            return total + (typeof unread === 'number' ? unread : legacyUnread);
+          }, 0)
+        ),
+      (err) => logFirestoreError(err, OperationType.LIST, 'holds')
+    );
+    const unsubscribeSeller = onSnapshot(
+      query(collection(db, 'holds'), where('seller_id', '==', user.uid)),
+      (snapshot) =>
+        setSellerHoldUnreadCount(
+          snapshot.docs.reduce((total, hold) => {
+            const data = hold.data();
+            const unread = data.unread_by_seller;
+            const legacyUnread =
+              typeof data.last_chat_message_id === 'string' &&
+              typeof data.last_chat_message_sender_uid === 'string' &&
+              data.last_chat_message_sender_uid !== user.uid
+                ? 1
+                : 0;
+            return total + (typeof unread === 'number' ? unread : legacyUnread);
+          }, 0)
+        ),
+      (err) => logFirestoreError(err, OperationType.LIST, 'holds')
+    );
+
+    return () => {
+      unsubscribeRequester();
+      unsubscribeSeller();
+    };
+  }, [user, profile?.role]);
+
   React.useEffect(() => {
     if (!logoutMessage) return;
 
@@ -77,8 +185,12 @@ export const Layout: React.FC<{
   const navigation = [
     { id: 'marketplace', label: 'Sàn trao đổi', icon: Library },
     { id: 'messages', label: 'Tin nhắn', icon: MessageCircle },
-    { id: 'my-items', label: 'Đồ của tôi', icon: LayoutDashboard },
-    { id: 'my-holds', label: 'Lịch hẹn & Giao dịch', icon: History },
+    ...(profile?.role === 'student'
+      ? [
+          { id: 'my-items', label: 'Đồ của tôi', icon: LayoutDashboard },
+          { id: 'my-holds', label: 'Lịch hẹn & Giao dịch', icon: History },
+        ]
+      : []),
   ];
 
   if (profile?.role === 'admin' && profile?.status === 'active') {
@@ -151,6 +263,11 @@ export const Layout: React.FC<{
                 icon={item.icon}
                 label={item.label}
                 active={activeTab === item.id}
+                badge={
+                  item.id === 'messages'
+                    ? supportBadgeCount + requesterHoldUnreadCount + sellerHoldUnreadCount
+                    : undefined
+                }
                 onClick={() => {
                   setActiveTab(item.id);
                   setIsSidebarOpen(false);
@@ -168,11 +285,22 @@ export const Layout: React.FC<{
                 onClick={() => setIsProfileModalOpen(true)}
                 className="flex items-center gap-3 p-2.5 w-full text-left rounded-xl hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all"
               >
-                {profile?.avatar_url ? (
-                  <img src={profile.avatar_url} className="w-10 h-10 rounded-full border border-slate-200" alt="Avatar" />
+                {visibleAvatarUrl ? (
+                  <img
+                    src={visibleAvatarUrl}
+                    className="w-10 h-10 shrink-0 rounded-full border border-slate-200 object-cover"
+                    alt="Avatar"
+                    onError={() => {
+                      if (user?.photoURL && visibleAvatarUrl !== user.photoURL) {
+                        setAvatarSrcOverride(user.photoURL);
+                      } else {
+                        setAvatarSrcOverride('');
+                      }
+                    }}
+                  />
                 ) : (
                   <div className="w-10 h-10 rounded-full bg-slate-900 text-white flex items-center justify-center font-bold">
-                    {profile?.full_name?.[0] || 'S'}
+                    {profile?.full_name?.trim().charAt(0).toUpperCase() || 'S'}
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
@@ -318,7 +446,7 @@ export const Layout: React.FC<{
           </div>
 
           <div className="flex items-center gap-3">
-            {user && activeTab !== 'post' && (
+            {user && profile?.role === 'student' && activeTab !== 'post' && (
               <button
                 onClick={() => setActiveTab('post')}
                 className="flex items-center gap-2 bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-slate-800 transition-all shadow-md shadow-slate-100"

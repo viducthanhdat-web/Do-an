@@ -6,7 +6,6 @@ import { formatUserError, logFirestoreError, OperationType } from '../lib/utils'
 import {
   ConditionLevel,
   DEFAULT_SUBJECTS,
-  hasStaffAccess,
   ItemDoc,
   ItemType,
   SubjectDoc,
@@ -263,6 +262,10 @@ export const PostItem: React.FC<{
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !profile) return;
+    if (profile.role !== 'student') {
+      setErrorMsg('Chỉ sinh viên mới có quyền đăng hoặc chỉnh sửa bài đăng.');
+      return;
+    }
     if (profile.status !== 'active') {
       setErrorMsg('Tài khoản của bạn đang bị tạm khóa quyền đăng tin (FR-02).');
       return;
@@ -284,8 +287,7 @@ export const PostItem: React.FC<{
 
       if (
         !isPendingEdit &&
-        !isApprovedEdit &&
-        profile.role !== 'admin'
+        !isApprovedEdit
       ) {
         setErrorMsg('Bạn không có quyền chỉnh sửa bài đăng này.');
         return;
@@ -296,8 +298,6 @@ export const PostItem: React.FC<{
     setLoading(true);
     try {
 
-      const isAdmin = profile.role === 'admin' && profile.status === 'active';
-      const isStaff = hasStaffAccess(profile);
       const nowServer = serverTimestamp();
 
       const descriptionValue = isCustomDescription
@@ -324,7 +324,7 @@ export const PostItem: React.FC<{
 
       // 1. Đang chỉnh sửa bài đã duyệt
       // Chỉ cập nhật đúng 3 trường được phép.
-      if (editingItem && isApprovedEdit && !isAdmin) {
+      if (editingItem && isApprovedEdit) {
         await updateDoc(doc(db, 'items', editingItem.id), {
           category_id: formData.category_id,
           subject_id: subjectIdValue,
@@ -337,7 +337,7 @@ export const PostItem: React.FC<{
       }
       // 2. Đang chỉnh sửa bài chờ duyệt
       // Cho phép sửa nội dung nhưng giữ nguyên trạng thái kiểm duyệt.
-      else if (editingItem && isPendingEdit && !isAdmin) {
+      else if (editingItem && isPendingEdit) {
         const nextImageUrls = await resolveItemImageUrls(images);
 
         await updateDoc(doc(db, 'items', editingItem.id), {
@@ -405,8 +405,7 @@ export const PostItem: React.FC<{
           image_urls: nextImageUrls,
           primary_image: nextImageUrls[0] || '',
           item_status: 'available' as const,
-          moderation_status: (isStaff ? 'approved' : 'pending') as
-            'approved' | 'pending',
+          moderation_status: 'pending' as const,
           reject_reason: null,
           updated_at: nowServer,
         };
@@ -443,6 +442,21 @@ export const PostItem: React.FC<{
     { id: 'tai-lieu', label: 'Tài liệu ôn thi', icon: FileText },
     { id: 'khac', label: 'Khác', icon: Layers },
   ];
+
+  if (profile?.role !== 'student') {
+    return (
+      <div className="bg-white border border-slate-200 rounded-3xl p-12 text-center">
+        <p className="font-bold text-slate-700">Chỉ sinh viên mới có quyền đăng bài vật phẩm.</p>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="mt-4 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
+        >
+          Quay lại
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-3xl mx-auto">

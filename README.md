@@ -36,12 +36,14 @@
 | Mã YC | Nhóm chức năng | Actor | Mô tả tóm tắt |
 | :---: | :--- | :---: | :--- |
 | **`FR-01`** | Xác thực & Hồ sơ | Sinh viên, Admin | Đăng nhập Email trường / Google / SĐT OTP; khởi tạo hồ sơ `100` điểm uy tín & xem sổ cái `trust_history`. |
-| **`FR-02`** | Đăng tin & Quản lý đồ | `Seller / Donor` | Đăng tặng `0đ` (`gift`) hoặc nhượng giá tượng trưng (`sell`) kèm ảnh, mã môn học & độ mới; xóa khi chưa `held`. |
-| **`FR-03`** | Kiểm duyệt & Danh mục | `Admin` | Duyệt / từ chối / ẩn bài đăng (ghi vết `moderation_logs`); quản trị `categories`, `subjects`, `meetup_locations`. |
+| **`FR-02`** | Đăng tin & Quản lý đồ | Sinh viên (`Seller / Donor`) | Chỉ Sinh viên được đăng và quản lý bài đăng; Admin/Manager không có mục Đồ của tôi hoặc Đăng tin mới. Bài đăng tặng `0đ` (`gift`) hoặc nhượng giá tượng trưng (`sell`) kèm ảnh, mã môn học & độ mới; chia thành đang duyệt, đã duyệt và bị từ chối, mỗi tab phân trang 6 bài; xóa khi chưa `held`. |
+| **`FR-03`** | Kiểm duyệt & Danh mục | `Admin`, `Manager` | Tách danh sách chờ duyệt và lịch sử kiểm duyệt; phân trang 6 bài/mỗi trang. Duyệt / từ chối / ẩn bài đăng (ghi vết `moderation_logs`); quản trị `categories`, `subjects`, `meetup_locations`. |
 | **`FR-04`** | Tìm kiếm & Bộ lọc `0đ` | `Requester` | Tìm nhanh theo tên sách/mã học phần, lọc danh mục, tình trạng và bộ lọc chuyên biệt **"Tặng miễn phí (0 đồng)"**. |
-| **`FR-05`** | Giữ chỗ `24–48h` & Hẹn gặp | `Requester`, `Seller` | Khóa độc quyền vật phẩm trong `24h` hoặc `48h`, chọn điểm hẹn nội khu, giờ gặp (`proposed_time`) và ghi chú. |
-| **`FR-06`** | Vòng đời giao dịch | Sinh viên, Hệ thống | Xác nhận giao nhận hoàn tất, chủ động hủy hẹn, hoặc tự động thu hồi khóa giữ chỗ khi quá hạn (`Auto-Release`). |
-| **`FR-07`** | Điểm tín nhiệm | Hệ thống, `Admin` | Tự động cộng/trừ điểm theo cam kết lịch hẹn; khóa quyền đặt giữ chỗ nếu điểm `< 50`. |
+| **`FR-05`** | Giữ chỗ `24–48h` & Hẹn gặp | Sinh viên (`Requester`, `Seller`) | Khóa độc quyền vật phẩm trong `24h` hoặc `48h`, chọn điểm hẹn nội khu, giờ gặp (`proposed_time`) và ghi chú. |
+| **`FR-06`** | Vòng đời giao dịch | Sinh viên, Hệ thống | Tách phiên đang diễn ra và lịch sử; phân trang 6 phiên đang diễn ra hoặc 8 mục lịch sử mỗi trang. Người đăng có thể đề xuất đổi giá trong phiên đang diễn ra; người nhận phải xác nhận trước khi hoàn tất, giá giao dịch lấy theo mức đã thống nhất và đồ tặng luôn 0đ. Xác nhận giao nhận hoàn tất, chủ động hủy hẹn, hoặc tự động thu hồi khóa giữ chỗ khi quá hạn (`Auto-Release`). |
+| **`FR-07`** | Điểm tín nhiệm | Hệ thống, `Admin` | Điểm được giới hạn `0–200`; Admin cộng/trừ tối đa `100` điểm mỗi lần. Khi điểm `< 50`, tài khoản bị cấm 7 ngày; lần truy cập tiếp theo sau khi hết hạn sẽ tự mở lại. Nếu điểm vẫn `< 50`, quyền đặt giữ chỗ tiếp tục bị khóa. |
+| **`FR-08`** | Tin nhắn giao dịch | Hai sinh viên tham gia | Hai sinh viên trao đổi trong chat gắn với phiên giữ chỗ; chỉ hai người tham gia được đọc/gửi tin. Tin chưa đọc được đếm riêng cho người nhận và tự xóa bộ đếm khi mở chat. Admin và Manager không truy cập nội dung chat. |
+| **`FR-09`** | Chatbot & Hộp thư hỗ trợ | Sinh viên, `Admin`, `Manager` được cấp quyền | Sinh viên chat cùng Bot và nhân viên hỗ trợ trong một luồng; menu Tin nhắn hiển thị tổng chưa đọc tối đa `9+` theo role. Có thể sao chép, trả lời bằng trích dẫn và xóa mềm tin nhắn do chính mình gửi; tin nhắn Bot không thể bị xóa. |
 
 ---
 
@@ -71,21 +73,24 @@ flowchart LR
     CF <--> DB
 ```
 
-### 4.2. Schema Cloud Firestore (`8 Root Collections + 3 Subcollections`)
+### 4.2. Schema Cloud Firestore (`9 Root Collections + 5 Subcollections`)
 
 | STT | Đường dẫn Collection / Subcollection | Thực thể & Trường khóa tiêu biểu |
 | :-: | :--- | :--- |
-| 1 | `/users/{userId}` | Hồ sơ người dùng (`student_id_code`, `role`, `current_trust_score`, `status`, `hold_locked_until`). |
+| 1 | `/users/{userId}` | Hồ sơ người dùng (`student_id_code`, `role`, `current_trust_score`, `status`, `suspended_until`, `hold_locked_until`). |
 | 2 | `/users/{userId}/trust_history/{logId}` | Sổ cái điểm bất biến (`score_change`, `balance_after`, `event_type`, `reference_id`). |
 | 3 | `/categories/{categoryId}` | Danh mục học liệu (`category_name`, `display_order`, `is_active`). |
 | 4 | `/subjects/{subjectId}` | Danh mục môn học (`subject_code`, `subject_name`, `faculty`, `is_active`). |
 | 5 | `/meetup_locations/{locationId}` | Điểm hẹn an toàn nội khu (`location_name`, `campus`, `landmark_description`). |
 | 6 | `/items/{itemId}` | Bài đăng vật phẩm (`seller_id`, `item_type`, `price`, `item_status`, `active_hold_id`, `moderation_status`). |
 | 7 | `/items/{itemId}/moderation_logs/{modLogId}` | Nhật ký kiểm duyệt của Admin (`admin_id`, `action`, `reason`). |
-| 8 | `/holds/{holdId}` | Phiên giữ chỗ `24–48h` (`item_id`, `requester_id`, `hold_expires_at`, `hold_status`). |
-| 9 | `/meetups/{meetupId}` | Thỏa thuận lịch hẹn (`hold_id`, `location_name`, `proposed_time`, `status`). |
-| 10 | `/transactions/{txId}` | Biên bản giao dịch (`hold_id`, `final_amount`, `payment_method`, `current_status`). |
-| 11 | `/transactions/{txId}/status_logs/{logId}` | Nhật ký trạng thái giao dịch bất biến (`from_status`, `to_status`, `changed_by`). |
+| 8 | `/holds/{holdId}` | Phiên giữ chỗ `24–48h`, giá đã thống nhất (`item_price`), đề xuất giá (`price_change`), tóm tắt tin nhắn và số chưa đọc riêng cho người nhận/người đăng. |
+| 9 | `/holds/{holdId}/messages/{messageId}` | Tin nhắn riêng; chỉ hai Sinh viên tham gia phiên được đọc/gửi, Admin và Manager không có quyền. |
+| 10 | `/meetups/{meetupId}` | Thỏa thuận lịch hẹn (`hold_id`, `location_name`, `proposed_time`, `status`). |
+| 11 | `/transactions/{txId}` | Biên bản giao dịch (`hold_id`, `final_amount`, `payment_method`, `current_status`). |
+| 12 | `/transactions/{txId}/status_logs/{logId}` | Nhật ký trạng thái giao dịch bất biến (`from_status`, `to_status`, `changed_by`). |
+| 13 | `/support_chats/{chatId}` | Hội thoại hỗ trợ riêng theo sinh viên (`status`, `last_message_id`, `unread_by_staff`, `unread_by_student`). |
+| 14 | `/support_chats/{chatId}/messages/{messageId}` | Tin nhắn giữa Sinh viên, Bot và staff; lưu trích dẫn `reply_to`; xóa mềm bằng tombstone chỉ cho phép tác giả và không áp dụng cho Bot. |
 
 ---
 
@@ -98,7 +103,7 @@ flowchart LR
 | `CANCEL_HOLD` / `EXPIRED_HOLD` | Người nhận tự hủy hoặc để quá hạn `24–48h` | **`-10`** | Tự động trả vật phẩm về `available` và ghi sổ cái `trust_history`. |
 | `NO_SHOW` | Bùng hẹn không thông báo | **`-30`** | Admin xác nhận vi phạm và trừ điểm trực tiếp. |
 | `ADMIN_ADJUST` | Giải quyết khiếu nại chính đáng | *Tùy chỉnh* | Admin điều chỉnh điểm kèm lý do minh bạch. |
-| **`< 50 điểm`** | Chạm ngưỡng cảnh báo vi phạm | **Khóa `Hold`** | Tạm khóa quyền đặt giữ chỗ `7 ngày` (kiểm tra ở cả Client, Functions & `firestore.rules`). |
+| **`< 50 điểm`** | Chạm ngưỡng vi phạm | **Cấm tài khoản 7 ngày** | Hệ thống đặt `status = suspended`; lần người dùng mở web sau `suspended_until` sẽ tự khôi phục `active`. Nếu điểm vẫn dưới 50, Rules tiếp tục từ chối đặt giữ chỗ. |
 
 ---
 
@@ -115,7 +120,7 @@ uniexchange/
 │   │   ├── PostItem.tsx           # Đăng tin chia sẻ học liệu + tải ảnh lên Firebase Storage
 │   │   ├── ItemDetail.tsx         # Chi tiết vật phẩm & đặt giữ chỗ nguyên tử 24–48h
 │   │   ├── MyHolds.tsx            # Quản lý phiên giữ chỗ, lịch hẹn & xác nhận giao nhận / hủy
-│   │   ├── MyItems.tsx            # Quản lý bài đăng cá nhân, trạng thái duyệt & xóa bài
+│   │   ├── MyItems.tsx            # Sinh viên quản lý bài đăng theo trạng thái, phân trang 6 bài/trang & xóa bài
 │   │   └── AdminDashboard.tsx     # Quản trị viên: duyệt bài, quản lý môn học/điểm hẹn & Trust Score
 │   ├── lib/
 │   │   ├── firebase.ts            # Khởi tạo Firebase App, Auth, Firestore & Storage
@@ -173,6 +178,17 @@ npm run test:race
 npm run build
 ```
 
+#### Tài khoản kiểm thử Firebase
+
+Các tài khoản dưới đây nằm trong Firebase project `santraodoi` và dùng để kiểm tra luồng Sinh viên:
+
+| Tài khoản | Email | Mã sinh viên | Dữ liệu kiểm thử |
+| :--- | :--- | :--- | :--- |
+| Sinh viên chính | `uniexchange.student.test.20261209.180937@example.com` | `TEST-UE-20261209-1809` | 7 bài đăng và hội thoại Bot |
+| Sinh viên đối tác | `uniexchange.student.partner.20261209.1818@example.com` | `TEST-UE-SELLER-20261209` | 7 bài đăng đối tác |
+
+Mật khẩu không được lưu trong repository; sử dụng thông tin đăng nhập đã được chia sẻ riêng. Các bài đăng kiểm thử hiện cần Admin duyệt trước khi xuất hiện trên sàn.
+
 ### 7.3. Kiểm tra (Dry-Run) & Triển khai Backend lên Firebase / Google Cloud
 
 ```bash
@@ -180,18 +196,20 @@ npm run build
 firebase login
 firebase use default
 
-# 2. Cài đặt & biên dịch kiểm tra mã nguồn Cloud Functions
-npm --prefix functions install
-npm --prefix functions run build
-
-# 3. Kiểm tra cú pháp & tính hợp lệ của Firestore Security Rules trước khi áp dụng (Preview/Dry-run)
+# 2. Kiểm tra cú pháp & tính hợp lệ của Firestore Security Rules trước khi áp dụng (Preview/Dry-run)
 firebase deploy --only firestore:rules --dry-run
 
-# 4. Triển khai chính thức Rules, Storage Rules, Composite Indexes và Cloud Functions
-firebase deploy --only firestore:rules,firestore:indexes,storage,functions
+# 3. Triển khai Rules (không cần deploy Cloud Functions cho quản lý tài khoản)
+firebase deploy --only firestore:rules
 ```
 
+> **Chi phí Firebase:** Chỉnh điểm, quản lý trạng thái và tự mở khóa tài khoản khi người dùng truy cập sau ngày hết hạn chỉ dùng Firestore. Không cần bật Blaze hoặc triển khai Functions cho các chức năng này. Các Cloud Functions hiện có cho giao dịch/giải phóng giữ chỗ là phần riêng; triển khai chúng cần Blaze.
+
 > **💡 Quyền Quản trị viên (`Admin`):** Hệ thống nhận diện `Admin` qua Custom Claim `role == 'admin'`, trường `users/{uid}.role == 'admin'` trên Firestore, hoặc email quản trị khởi tạo `viducthanhdat3@gmail.com`.
+
+> **Phân quyền tài khoản:** Admin và Manager vào được Dashboard; không role staff nào có chức năng tạo tài khoản, xóa tài khoản hoặc dùng danh sách đen. Chỉ Sinh viên có mục “Đồ của tôi” và “Lịch hẹn & Giao dịch”; Admin và Manager không có giao dịch trong Dashboard. Manager chỉ xem/chỉnh hồ sơ và trạng thái Sinh viên, không đổi role hoặc điều chỉnh điểm. Admin đổi role, cấm Sinh viên 7 ngày hoặc cấm vĩnh viễn, và điều chỉnh điểm trong biên độ `±100` (`0–200` tổng điểm). Cấm 7 ngày được tự mở lại khi người dùng truy cập sau thời hạn. Manager chỉ xử lý chat hỗ trợ khi Admin cấp quyền riêng; chat giao dịch chỉ hai Sinh viên tham gia được đọc và gửi, Admin và Manager đều không thể xem nội dung.
+>
+> Sau khi thay đổi quyền, triển khai cả Functions và Firestore Rules: `firebase deploy --only functions,firestore:rules`.
 
 ---
 
@@ -206,6 +224,7 @@ firebase deploy --only firestore:rules,firestore:indexes,storage,functions
 ## 📄 9. Tài liệu Đặc tả Liên quan
 
 - 📘 **[SRS_UniExchange.md](./SRS_UniExchange.md):** Đặc tả yêu cầu phần mềm chi tiết (`FR-01` → `FR-07`, `NFR-01` → `NFR-03`, sơ đồ trình tự & ma trận truy vết WBS).
+- 🧪 **[TEST_CASES.csv](./TEST_CASES.csv):** Ma trận 89 test case theo role Sinh viên, Manager và Admin; các cột kết quả thực tế, trạng thái và liên kết để trống cho quá trình kiểm thử.
 - 🛡️ **[security_spec.md](./security_spec.md) & [firestore.rules](./firestore.rules):** Đặc tả bất biến bảo mật và mã nguồn quy tắc phân quyền Cloud Firestore v2.
 - 🗂️ **[firebase-blueprint.json](./firebase-blueprint.json) & [firestore.indexes.json](./firestore.indexes.json):** Cấu trúc thực thể JSON Schema và bộ chỉ mục kết hợp Cloud Firestore.
 - 🗄️ **Dac_Ta_CSDL.docx & erd_system.drawio:** Tài liệu đặc tả CSDL và sơ đồ ERD.

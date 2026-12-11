@@ -1,31 +1,46 @@
 import React, { useEffect, useState } from 'react';
-import { collection, doc, onSnapshot, setDoc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
 import {
   adjustTrustScoreByAdmin,
   moderateItemWithBatch,
-  seedDefaultMasterData,
+  setManagerSupportChatPermissionByAdmin,
+  setStudentAccountStatusByManager,
   setUserAccountStatusByAdmin,
   setUserRoleByAdmin,
   toggleCatalogActiveByAdmin,
+  updateStudentAccountByManager,
 } from '../lib/exchangeService';
 import {
   CATEGORY_LABELS,
   CategoryDoc,
   hasActiveManagerAccess,
   hasStaffAccess,
+  hasSupportChatAccess,
   isRootBootstrapAdminEmail,
   ItemDoc,
   MeetupLocationDoc,
   normalizeItemDoc,
+  normalizePhoneNumber,
   normalizeUserDoc,
   ROLE_DESCRIPTIONS,
   ROLE_LABELS,
+  ROLE_SHORT_LABELS,
   SubjectDoc,
   toDateSafe,
   UserProfile,
   UserRole,
+  UserStatus,
 } from '../types/schema';
 import {
   ShieldCheck,
@@ -33,31 +48,63 @@ import {
   XCircle,
   BookOpen,
   MapPin,
-  Sparkles,
   Plus,
   AlertTriangle,
   EyeOff,
-  Lock,
   Unlock,
   Layers,
   AlertCircle,
+  Headset,
+  MessageCircle,
+  Users,
+  Search,
+  Save,
 } from 'lucide-react';
 import { cn, formatUserError, logFirestoreError, OperationType, toSlugVi } from '../lib/utils';
+import { Messages } from './Messages';
+import { Pagination } from './Pagination';
+import { usePagination } from '../lib/usePagination';
+
+const USER_STATUS_LABELS: Record<UserStatus, string> = {
+  active: 'Đang hoạt động',
+  suspended: 'Cấm 7 ngày',
+  banned: 'Cấm vĩnh viễn',
+};
+
+function formatAccountActionError(error: unknown, fallback: string): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const message = error instanceof Error ? error.message : '';
+
+  if (code === 'permission-denied' || message.includes('Missing or insufficient permissions')) {
+    return 'Firebase từ chối thao tác. Hãy kiểm tra tài khoản có quyền Admin; nếu đúng, triển khai Firestore Rules mới bằng `firebase deploy --only firestore:rules` rồi tải lại trang.';
+  }
+  return formatUserError(error, fallback);
+}
 
 export const AdminDashboard: React.FC = () => {
   const { user, profile } = useAuth();
-  const [subTab, setSubTab] = useState<'moderation' | 'catalog' | 'users'>('moderation');
+  const [subTab, setSubTab] = useState<
+    'moderation' | 'catalog' | 'support' | 'users'
+  >('moderation');
+  const [moderationView, setModerationView] = useState<'pending' | 'history'>('pending');
   const [items, setItems] = useState<ItemDoc[]>([]);
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
   const [subjects, setSubjects] = useState<SubjectDoc[]>([]);
   const [locations, setLocations] = useState<MeetupLocationDoc[]>([]);
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
-  const [seeding, setSeeding] = useState(false);
+  const [needsHumanSupportCount, setNeedsHumanSupportCount] = useState(0);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState('');
   const [userSearch, setUserSearch] = useState('');
-
+  const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
+  const [userStatusFilter, setUserStatusFilter] = useState<UserStatus>('active');
+  const [userDrafts, setUserDrafts] = useState<
+    Record<string, { full_name: string; phone_number: string }>
+  >({});
   // Add Subject Form
   const [subCode, setSubCode] = useState('');
   const [subName, setSubName] = useState('');
@@ -68,15 +115,54 @@ export const AdminDashboard: React.FC = () => {
   const [campus, setCampus] = useState('Khuôn viên chính');
   const [landmark, setLandmark] = useState('');
 
+  const pendingItems = items.filter((item) => item.moderation_status === 'pending');
+  const reviewedItems = items.filter((item) => item.moderation_status !== 'pending');
+  const moderationItems = moderationView === 'pending' ? pendingItems : reviewedItems;
+  const moderationPagination = usePagination(moderationItems, 6);
+
   const isAdmin = Boolean(profile && profile.role === 'admin' && profile.status === 'active');
   const isManager = hasActiveManagerAccess(profile);
   const isStaff = hasStaffAccess(profile);
+  const canManageSupport = hasSupportChatAccess(profile);
+  const userCounts = {
+    student: usersList.filter((u) => u.role === 'student').length,
+    manager: usersList.filter((u) => u.role === 'manager').length,
+    admin: usersList.filter((u) => u.role === 'admin').length,
+  };
+  const matchingUsers = usersList.filter((u) => {
+    if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
+    const keyword = userSearch.trim().toLowerCase();
+    return !keyword ||
+      u.full_name.toLowerCase().includes(keyword) ||
+      u.email.toLowerCase().includes(keyword) ||
+      u.phone_number.toLowerCase().includes(keyword) ||
+      u.student_id_code.toLowerCase().includes(keyword);
+  });
+  const filteredUsers = matchingUsers.filter((u) => u.status === userStatusFilter);
+  const userStatusCounts = {
+    active: matchingUsers.filter((u) => u.status === 'active').length,
+    suspended: matchingUsers.filter((u) => u.status === 'suspended').length,
+    banned: matchingUsers.filter((u) => u.status === 'banned').length,
+  };
+  const userPagination = usePagination(filteredUsers, 6);
+
+  const changeUserRoleFilter = (role: UserRole | 'all') => {
+    setUserRoleFilter(role);
+    userPagination.setCurrentPage(1);
+  };
+  const changeUserStatusFilter = (status: UserStatus) => {
+    setUserStatusFilter(status);
+    userPagination.setCurrentPage(1);
+  };
 
   useEffect(() => {
-    if (!isAdmin && subTab === 'users') {
+    if (!isStaff && subTab === 'users') {
       setSubTab('moderation');
     }
-  }, [isAdmin, subTab]);
+    if (!canManageSupport && subTab === 'support') {
+      setSubTab('moderation');
+    }
+  }, [isAdmin, isStaff, canManageSupport, subTab]);
 
   useEffect(() => {
     if (!isStaff) return;
@@ -132,33 +218,47 @@ export const AdminDashboard: React.FC = () => {
       }
     );
 
+    let unsubSupport: (() => void) | null = null;
     let unsubUsers: (() => void) | null = null;
     if (isAdmin) {
       unsubUsers = onSnapshot(
         collection(db, 'users'),
         (snap) => {
-          const list: UserProfile[] = [];
-          snap.forEach((d) => list.push(normalizeUserDoc(d.id, d.data())));
-          const rolePriority = (u: UserProfile): number => {
-            if (isRootBootstrapAdminEmail(u.email)) return 0;
-            if (u.role === 'admin') return 1;
-            if (u.role === 'manager') return 2;
-            return 3;
-          };
-          list.sort((a, b) => {
-            const diff = rolePriority(a) - rolePriority(b);
-            if (diff !== 0) return diff;
-            return (a.full_name || a.email).localeCompare(b.full_name || b.email, 'vi');
-          });
+          const list = snap.docs
+            .map((d) => normalizeUserDoc(d.id, d.data()))
+            .filter((u) => !u.account_deleted)
+            .sort((a, b) => a.full_name.localeCompare(b.full_name, 'vi'));
           setUsersList(list);
         },
         (err) => {
           logFirestoreError(err, OperationType.LIST, 'users');
-          setErrorMsg(formatUserError(err, 'Không thể tải danh sách sinh viên.'));
+          setErrorMsg(formatUserError(err, 'Không thể tải danh sách tài khoản.'));
         }
       );
+    } else if (isManager) {
+      unsubUsers = onSnapshot(
+        query(collection(db, 'users'), where('role', '==', 'student')),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => normalizeUserDoc(d.id, d.data()))
+            .filter((u) => !u.account_deleted)
+            .sort((a, b) => a.full_name.localeCompare(b.full_name, 'vi'));
+          setUsersList(list);
+        },
+        (err) => {
+          logFirestoreError(err, OperationType.LIST, 'users');
+          setErrorMsg(formatUserError(err, 'Không thể tải danh sách Sinh viên.'));
+        }
+      );
+    }
+    if (canManageSupport) {
+      unsubSupport = onSnapshot(
+        query(collection(db, 'support_chats'), where('status', '==', 'needs_human')),
+        (snap) => setNeedsHumanSupportCount(snap.size),
+        (err) => logFirestoreError(err, OperationType.LIST, 'support_chats')
+      );
     } else {
-      setUsersList([]);
+      setNeedsHumanSupportCount(0);
     }
 
     return () => {
@@ -167,8 +267,9 @@ export const AdminDashboard: React.FC = () => {
       unsubSub();
       unsubLoc();
       if (unsubUsers) unsubUsers();
+      if (unsubSupport) unsubSupport();
     };
-  }, [isStaff, isAdmin]);
+  }, [isStaff, isAdmin, isManager, canManageSupport]);
 
   if (!isStaff) {
     return (
@@ -178,7 +279,124 @@ export const AdminDashboard: React.FC = () => {
     );
   }
 
-  const pendingItems = items.filter((i) => i.moderation_status === 'pending');
+  const handleSaveStudent = async (target: UserProfile) => {
+    if (!profile || !user) return;
+    const draft = userDrafts[target.uid] || {
+      full_name: target.full_name,
+      phone_number: target.phone_number,
+    };
+    setErrorMsg('');
+    setFeedbackMsg('');
+    setBusyKey(`save-user-${target.uid}`);
+    try {
+      if (profile.role === 'manager') {
+        await updateStudentAccountByManager(target.uid, profile, draft.full_name, draft.phone_number);
+      } else {
+        await updateDoc(doc(db, 'users', target.uid), {
+          full_name: draft.full_name.trim(),
+          phone_number: normalizePhoneNumber(draft.phone_number),
+          updated_at: serverTimestamp(),
+        });
+      }
+      setFeedbackMsg(`Đã cập nhật tài khoản ${target.full_name}.`);
+    } catch (err) {
+      setErrorMsg(formatUserError(err, 'Không thể cập nhật tài khoản.'));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUpdateAccountStatus = async (
+    target: UserProfile,
+    status: 'active' | 'suspended' | 'banned'
+  ) => {
+    if (!user || !profile) return;
+    setErrorMsg('');
+    setFeedbackMsg('');
+    setBusyKey(`status-${target.uid}`);
+    try {
+      if (profile.role === 'manager') {
+        await setStudentAccountStatusByManager(
+          target.uid,
+          status === 'banned' ? 'suspended' : status,
+          profile
+        );
+      } else {
+        await setUserAccountStatusByAdmin(target.uid, status, user.uid);
+      }
+      setFeedbackMsg(`Đã cập nhật trạng thái tài khoản ${target.full_name}.`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+      setErrorMsg(formatAccountActionError(err, 'Không thể cập nhật trạng thái tài khoản.'));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleChangeRole = async (target: UserProfile, role: UserRole) => {
+    if (!user) return;
+    setErrorMsg('');
+    setFeedbackMsg('');
+    setBusyKey(`role-${target.uid}`);
+    try {
+      await setUserRoleByAdmin(target.uid, role, user.uid);
+      setFeedbackMsg(`Đã đổi chức vụ tài khoản ${target.full_name} thành ${ROLE_LABELS[role]}.`);
+    } catch (err) {
+      setErrorMsg(formatUserError(err, 'Không thể thay đổi chức vụ tài khoản.'));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleToggleSupportAccess = async (target: UserProfile, allowed: boolean) => {
+    if (!user) return;
+    setErrorMsg('');
+    setFeedbackMsg('');
+    setBusyKey(`support-access-${target.uid}`);
+    try {
+      await setManagerSupportChatPermissionByAdmin(target.uid, allowed, user.uid);
+      setFeedbackMsg(`${allowed ? 'Đã cấp' : 'Đã thu hồi'} quyền hộp thư hỗ trợ cho ${target.full_name}.`);
+    } catch (err) {
+      setErrorMsg(formatUserError(err, 'Không thể cập nhật quyền hộp thư hỗ trợ.'));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleAdjustTrustScore = async (target: UserProfile) => {
+    const rawDelta = window.prompt(
+      `Nhập số điểm cần cộng hoặc trừ cho ${target.full_name} (số dương để cộng, số âm để trừ; mỗi lần tối đa ±100, tổng điểm từ 0 đến 200):`,
+      '5'
+    );
+    if (rawDelta === null) return;
+    const delta = Number(rawDelta);
+    if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 100) {
+      setErrorMsg('Điểm điều chỉnh phải là số nguyên từ -100 đến 100, không được bằng 0.');
+      return;
+    }
+    setErrorMsg('');
+    setFeedbackMsg('');
+    setBusyKey(`trust-${target.uid}`);
+    try {
+      await adjustTrustScoreByAdmin(
+        target.uid,
+        delta,
+        'ADMIN_ADJUST',
+        `Admin điều chỉnh ${delta > 0 ? '+' : ''}${delta} điểm tín nhiệm`
+      );
+      const newScore = Math.max(0, Math.min(200, target.current_trust_score + delta));
+      setFeedbackMsg(
+        newScore < 50 && delta < 0 && target.status !== 'banned'
+          ? `Đã điều chỉnh điểm cho ${target.full_name}; tài khoản bị cấm 7 ngày và chuyển sang mục Cấm 7 ngày.`
+          : `Đã điều chỉnh điểm tín nhiệm cho ${target.full_name}.`
+      );
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+      setErrorMsg(formatAccountActionError(err, 'Không thể điều chỉnh điểm tín nhiệm.'));
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleModerate = async (item: ItemDoc, action: 'approve' | 'reject' | 'hide') => {
     if (!user) return;
@@ -214,20 +432,6 @@ export const AdminDashboard: React.FC = () => {
       setErrorMsg(formatUserError(err, 'Không thể xử lý kiểm duyệt bài đăng.'));
     } finally {
       setBusyKey(null);
-    }
-  };
-
-  const handleSeed = async () => {
-    setErrorMsg('');
-    setFeedbackMsg('');
-    setSeeding(true);
-    try {
-      await seedDefaultMasterData();
-      setFeedbackMsg('Đã đồng bộ Danh mục, Môn học & Điểm hẹn mẫu lên Firestore thành công!');
-    } catch (err: unknown) {
-      setErrorMsg(formatUserError(err, 'Không thể khởi tạo danh mục chuẩn.'));
-    } finally {
-      setSeeding(false);
     }
   };
 
@@ -297,115 +501,6 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const handleAdjustTrust = async (
-    targetUser: UserProfile,
-    delta: number,
-    eventType: 'NO_SHOW' | 'ADMIN_ADJUST',
-    description: string
-  ) => {
-    setErrorMsg('');
-    setFeedbackMsg('');
-    setBusyKey(`trust-${targetUser.uid}`);
-    try {
-      await adjustTrustScoreByAdmin(targetUser.uid, delta, eventType, description);
-      setFeedbackMsg(
-        `Đã cập nhật ${delta > 0 ? `+${delta}` : delta} điểm tín nhiệm cho ${targetUser.full_name}.`
-      );
-    } catch (err: unknown) {
-      setErrorMsg(formatUserError(err, 'Không thể điều chỉnh điểm tín nhiệm.'));
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleCustomTrustAdjust = async (targetUser: UserProfile) => {
-    const rawDelta = window.prompt(
-      `Nhập mức điểm điều chỉnh cho ${targetUser.full_name} (ví dụ: +15 hoặc -20):`,
-      '10'
-    );
-    if (rawDelta === null) return;
-    const parsed = parseInt(rawDelta.trim(), 10);
-    if (isNaN(parsed) || parsed === 0 || Math.abs(parsed) > 200) {
-      setErrorMsg('Mức điều chỉnh điểm phải là số nguyên khác 0 và nằm trong [-200, 200].');
-      return;
-    }
-    const reason = window.prompt(
-      'Nhập lý do giải quyết khiếu nại / điều chỉnh:',
-      'Admin điều chỉnh điểm tín nhiệm theo kết quả xác minh'
-    );
-    if (reason === null || !reason.trim()) return;
-    await handleAdjustTrust(targetUser, parsed, 'ADMIN_ADJUST', reason.trim());
-  };
-
-  const handleChangeUserRole = async (targetUser: UserProfile, nextRole: UserRole) => {
-    if (!user || targetUser.role === nextRole) return;
-    const confirmMsg =
-      nextRole === 'student'
-        ? `Xóa quyền quản lý/quản trị của ${targetUser.full_name} (${targetUser.email}) và chuyển về chức vụ Sinh viên?`
-        : nextRole === 'manager'
-        ? `Bổ nhiệm ${targetUser.full_name} (${targetUser.email}) giữ chức vụ Manager (chỉ Duyệt bài & Quản lý danh mục, không can thiệp tài khoản/điểm tín nhiệm)?`
-        : `Nâng ${targetUser.full_name} (${targetUser.email}) lên toàn quyền Admin (Quản trị viên)?`;
-    if (!window.confirm(confirmMsg)) return;
-
-    setErrorMsg('');
-    setFeedbackMsg('');
-    setBusyKey(`role-${targetUser.uid}`);
-    try {
-      await setUserRoleByAdmin(targetUser.uid, nextRole, user.uid);
-      setFeedbackMsg(
-        nextRole === 'student'
-          ? `Đã xóa quyền của ${targetUser.full_name} (${targetUser.email}) — hiện là Sinh viên.`
-          : `Đã cập nhật chức vụ của ${targetUser.full_name} (${targetUser.email}) thành ${ROLE_LABELS[nextRole]}.`
-      );
-    } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      if (
-        nextRole === 'manager' &&
-        (code === 'permission-denied' ||
-          (err instanceof Error && err.message.includes('Missing or insufficient permissions')))
-      ) {
-        setErrorMsg(
-          'Firestore từ chối lưu chức vụ "manager" (permission-denied). Nguyên nhân: bộ quy tắc firestore.rules mới trên project santraodoi chưa được deploy. Hãy chạy: firebase deploy --only firestore:rules --project santraodoi'
-        );
-      } else {
-        setErrorMsg(formatUserError(err, 'Không thể cập nhật chức vụ tài khoản.'));
-      }
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleToggleUserStatus = async (targetUser: UserProfile) => {
-    if (!user) return;
-    const nextStatus = targetUser.status === 'active' ? 'suspended' : 'active';
-    const confirmMsg =
-      nextStatus === 'suspended'
-        ? targetUser.role === 'manager'
-          ? `Tạm khóa tài khoản của ${targetUser.full_name}? (Quyền Manager cũng sẽ tự động bị thu hồi về Sinh viên)`
-          : `Tạm khóa tài khoản của ${targetUser.full_name}?`
-        : `Mở khóa lại tài khoản cho ${targetUser.full_name}?`;
-    if (!window.confirm(confirmMsg)) return;
-
-    setErrorMsg('');
-    setFeedbackMsg('');
-    setBusyKey(`status-${targetUser.uid}`);
-    try {
-      await setUserAccountStatusByAdmin(targetUser.uid, nextStatus, user.uid);
-      setFeedbackMsg(
-        nextStatus === 'suspended' && targetUser.role === 'manager'
-          ? `Đã tạm khóa tài khoản ${targetUser.full_name} và thu hồi quyền Manager về Sinh viên.`
-          : `Đã chuyển trạng thái tài khoản ${targetUser.full_name} sang "${nextStatus}".`
-      );
-    } catch (err: unknown) {
-      setErrorMsg(formatUserError(err, 'Không thể cập nhật trạng thái tài khoản.'));
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   return (
     <div className="space-y-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -423,20 +518,17 @@ export const AdminDashboard: React.FC = () => {
             >
               Chức vụ của bạn: {profile ? ROLE_LABELS[profile.role] : ''}
             </span>
+            {isManager && canManageSupport && (
+              <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 inline-flex items-center gap-1">
+                <Headset size={13} /> Đã được Admin cấp quyền Hộp thư Hỗ trợ
+              </span>
+            )}
           </div>
           <p className="text-sm text-slate-500 font-medium mt-1">
             {profile ? ROLE_DESCRIPTIONS[profile.role] : ''}
           </p>
         </div>
 
-        <button
-          disabled={seeding}
-          onClick={handleSeed}
-          className="px-4 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-all flex items-center gap-2 self-start"
-        >
-          <Sparkles size={15} />
-          {seeding ? 'Đang khởi tạo...' : 'Khởi tạo Danh mục Chuẩn'}
-        </button>
       </div>
 
       {/* Feedback / Errors */}
@@ -473,7 +565,24 @@ export const AdminDashboard: React.FC = () => {
         >
           Danh mục, Môn học &amp; Điểm hẹn ({categories.length + subjects.length + locations.length})
         </button>
-        {isAdmin && (
+        {canManageSupport && (
+          <button
+            onClick={() => setSubTab('support')}
+            className={cn(
+              'px-5 py-2.5 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5',
+              subTab === 'support' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            )}
+          >
+            <Headset size={14} />
+            Hộp thư Hỗ trợ &amp; Chatbot
+            {needsHumanSupportCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black leading-none">
+                {needsHumanSupportCount}
+              </span>
+            )}
+          </button>
+        )}
+        {isStaff && (
           <button
             onClick={() => setSubTab('users')}
             className={cn(
@@ -481,7 +590,7 @@ export const AdminDashboard: React.FC = () => {
               subTab === 'users' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
             )}
           >
-            Phân quyền Chức vụ &amp; Điểm tín nhiệm ({usersList.length})
+            {isAdmin ? 'Quản lý tài khoản & Phân quyền' : 'Quản lý Sinh viên'} ({usersList.length})
           </button>
         )}
       </div>
@@ -489,8 +598,42 @@ export const AdminDashboard: React.FC = () => {
       {/* TAB 1: MODERATION */}
       {subTab === 'moderation' && (
         <div className="space-y-4">
-          {items.length > 0 ? (
-            items.map((item) => (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="inline-flex w-fit rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setModerationView('pending')}
+                aria-pressed={moderationView === 'pending'}
+                className={cn(
+                  'rounded-lg px-4 py-2 text-sm font-bold transition',
+                  moderationView === 'pending'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                )}
+              >
+                Chờ duyệt ({pendingItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setModerationView('history')}
+                aria-pressed={moderationView === 'history'}
+                className={cn(
+                  'rounded-lg px-4 py-2 text-sm font-bold transition',
+                  moderationView === 'history'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                )}
+              >
+                Lịch sử ({reviewedItems.length})
+              </button>
+            </div>
+            {moderationView === 'history' && (
+              <p className="text-xs text-slate-500">Gồm bài đã duyệt và bài bị từ chối.</p>
+            )}
+          </div>
+
+          {moderationItems.length > 0 ? (
+            moderationPagination.pageItems.map((item) => (
               <div
                 key={item.id}
                 className="bg-white border border-slate-200 rounded-3xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
@@ -566,9 +709,17 @@ export const AdminDashboard: React.FC = () => {
             ))
           ) : (
             <div className="bg-white border border-slate-200 rounded-3xl p-12 text-center text-slate-400 font-bold">
-              Chưa có bài đăng nào trong hệ thống.
+              {moderationView === 'pending'
+                ? 'Không có bài đăng đang chờ duyệt.'
+                : 'Chưa có bài đăng trong lịch sử kiểm duyệt.'}
             </div>
           )}
+          <Pagination
+            totalItems={moderationItems.length}
+            currentPage={moderationPagination.currentPage}
+            onPageChange={moderationPagination.setCurrentPage}
+            pageSize={6}
+          />
         </div>
       )}
 
@@ -607,7 +758,7 @@ export const AdminDashboard: React.FC = () => {
               </div>
             ) : (
               <p className="text-xs text-slate-400 font-semibold">
-                Nhấn &ldquo;Khởi tạo Danh mục Chuẩn&rdquo; ở góc trên phải để đồng bộ danh mục mẫu.
+                Chưa có danh mục nào được cấu hình.
               </p>
             )}
           </div>
@@ -726,213 +877,272 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: USERS, ROLES & TRUST SCORE MANAGEMENT (ADMIN ONLY) */}
-      {isAdmin && subTab === 'users' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="bg-white border border-rose-200 rounded-2xl p-4">
-              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase bg-rose-100 text-rose-700">
-                ADMIN · Quản trị viên
-              </span>
-              <p className="text-xs text-slate-600 font-medium mt-2">{ROLE_DESCRIPTIONS.admin}</p>
+      {/* TAB 2.5: SUPPORT CHAT DESK (ADMIN & AUTHORIZED MANAGER ONLY) */}
+      {canManageSupport && subTab === 'support' && (
+        <div className="space-y-3">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                <MessageCircle size={18} />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-slate-900">
+                  Trung tâm xử lý cuộc trò chuyện Chatbot &amp; Sinh viên
+                </p>
+                <p className="text-xs text-slate-500">
+                  {isAdmin
+                    ? 'Admin có toàn quyền xem tất cả hội thoại và ủy quyền/thu hồi quyền xem cho từng Manager ở tab Phân quyền.'
+                    : 'Bạn đang truy cập hộp thư này theo ủy quyền của Admin. Hãy giữ bí mật nội dung trao đổi của sinh viên.'}
+                </p>
+              </div>
             </div>
-            <div className="bg-white border border-indigo-200 rounded-2xl p-4">
-              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase bg-indigo-100 text-indigo-700">
-                MANAGER · Quản lý kiểm duyệt
-              </span>
-              <p className="text-xs text-slate-600 font-medium mt-2">{ROLE_DESCRIPTIONS.manager}</p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-2xl p-4">
-              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase bg-slate-100 text-slate-600">
-                SINH VIÊN · Thành viên
-              </span>
-              <p className="text-xs text-slate-600 font-medium mt-2">{ROLE_DESCRIPTIONS.student}</p>
-            </div>
+            <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800">
+              {needsHumanSupportCount} hội thoại cần người hỗ trợ
+            </span>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-              <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700">
-                Admin: {usersList.filter((u) => u.role === 'admin').length}
-              </span>
-              <span className="px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-700">
-                Manager: {usersList.filter((u) => u.role === 'manager').length}
-              </span>
-              <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
-                Sinh viên: {usersList.filter((u) => u.role === 'student').length}
-              </span>
-            </div>
-            <input
-              type="text"
-              value={userSearch}
-              onChange={(e) => setUserSearch(e.target.value)}
-              placeholder="Tìm theo tên, MSSV hoặc email..."
-              className="w-full sm:w-72 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-slate-900"
-            />
+          <Messages embeddedInDashboard />
+        </div>
+      )}
+
+      {isStaff && subTab === 'users' && (
+        <div className="space-y-6">
+          <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {(['student', 'manager', 'admin'] as UserRole[])
+              .filter((role) => isAdmin || role === 'student')
+              .map((role) => (
+                <button
+                  key={role}
+                  type="button"
+                  onClick={() => changeUserRoleFilter(isAdmin ? role : 'student')}
+                  className={cn(
+                    'bg-white border rounded-2xl p-4 text-left transition',
+                    userRoleFilter === role || (!isAdmin && role === 'student')
+                      ? 'border-indigo-400 ring-2 ring-indigo-100'
+                      : 'border-slate-200'
+                  )}
+                >
+                  <p className="text-xs text-slate-500 font-semibold">{ROLE_LABELS[role]}</p>
+                  <p className="text-2xl font-black text-slate-900 mt-1">
+                    {isAdmin ? userCounts[role] : usersList.length}
+                  </p>
+                </button>
+              ))}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => changeUserRoleFilter('all')}
+                className={cn(
+                  'bg-white border rounded-2xl p-4 text-left transition',
+                  userRoleFilter === 'all' ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-slate-200'
+                )}
+              >
+                <p className="text-xs text-slate-500 font-semibold">Tất cả tài khoản</p>
+                <p className="text-2xl font-black text-slate-900 mt-1">{usersList.length}</p>
+              </button>
+            )}
+          </section>
+
+          {isAdmin && (
+            <p className="text-xs text-slate-500">
+              Điểm tín nhiệm từ 0 đến 200; mỗi lần điều chỉnh tối đa ±100. Dưới 50 điểm, tài khoản tự bị cấm 7 ngày.
+              Hết hạn sẽ hoạt động lại, nhưng vẫn không thể đặt giữ chỗ khi điểm dưới 50.
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="tablist" aria-label="Lọc trạng thái tài khoản">
+            {(['active', 'suspended', 'banned'] as UserStatus[]).map((status) => (
+              <button
+                key={status}
+                type="button"
+                role="tab"
+                aria-selected={userStatusFilter === status}
+                onClick={() => changeUserStatusFilter(status)}
+                className={cn(
+                  'flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition',
+                  userStatusFilter === status
+                    ? 'border-indigo-400 bg-indigo-50 ring-2 ring-indigo-100'
+                    : 'border-slate-200 bg-white hover:bg-slate-50'
+                )}
+              >
+                <span className="text-sm font-bold text-slate-700">{USER_STATUS_LABELS[status]}</span>
+                <span className="text-lg font-black text-slate-900">{userStatusCounts[status]}</span>
+              </button>
+            ))}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-3xl overflow-x-auto">
-            <table className="w-full text-left">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-100">
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Tài khoản</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Chức vụ hiện tại</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Điểm tín nhiệm</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase">Trạng thái</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase text-right">
-                    Phân quyền Chức vụ &amp; Xử lý vi phạm
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {usersList
-                  .filter((u) => {
-                    const q = userSearch.trim().toLowerCase();
-                    if (!q) return true;
-                    return (
-                      u.full_name.toLowerCase().includes(q) ||
-                      u.email.toLowerCase().includes(q) ||
-                      u.student_id_code.toLowerCase().includes(q)
-                    );
-                  })
-                  .map((u) => {
-                  const isRootAdmin = isRootBootstrapAdminEmail(u.email);
-                  const isSelf = u.uid === user?.uid;
-                  const roleLocked = isRootAdmin || isSelf || busyKey === `role-${u.uid}`;
-                  const cannotPromoteSuspended = u.status !== 'active';
+          <div className="flex flex-col sm:flex-row gap-3">
+            <label className="relative flex-1">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                value={userSearch}
+                onChange={(e) => {
+                  setUserSearch(e.target.value);
+                  userPagination.setCurrentPage(1);
+                }}
+                placeholder="Tìm theo tên, email, mã SV hoặc số điện thoại"
+                className="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm"
+              />
+            </label>
+          </div>
 
-                  return (
-                    <tr key={u.uid}>
-                      <td className="px-6 py-4">
-                        <p className="font-bold text-slate-900">
-                          {u.full_name} <span className="text-xs text-slate-400">({u.student_id_code})</span>
-                        </p>
-                        <p className="text-xs text-slate-500">{u.email}</p>
-                      </td>
-                      <td className="px-6 py-4">
-                        <span
-                          className={cn(
-                            'px-2.5 py-1 rounded-lg text-[11px] font-black uppercase inline-block',
-                            isRootAdmin
-                              ? 'bg-rose-600 text-white'
-                              : u.role === 'admin'
-                              ? 'bg-rose-100 text-rose-700'
-                              : u.role === 'manager'
-                              ? 'bg-indigo-100 text-indigo-700'
-                              : 'bg-slate-100 text-slate-600'
-                          )}
-                        >
-                          {isRootAdmin
-                            ? 'ADMIN GỐC'
-                            : u.role === 'admin'
-                            ? 'ADMIN (Quản trị)'
-                            : u.role === 'manager'
-                            ? 'MANAGER (Quản lý)'
-                            : 'SINH VIÊN'}
+          <div className="space-y-3">
+            {filteredUsers.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
+                <Users size={24} className="mx-auto mb-2 text-slate-300" />
+                Không có tài khoản {USER_STATUS_LABELS[userStatusFilter].toLowerCase()} phù hợp.
+              </div>
+            ) : (
+              userPagination.pageItems.map((target) => {
+                const isProtected =
+                  target.uid === user?.uid || isRootBootstrapAdminEmail(target.email);
+                const draft = userDrafts[target.uid] || {
+                  full_name: target.full_name,
+                  phone_number: target.phone_number,
+                };
+                return (
+                  <article
+                    key={target.uid}
+                    className="bg-white border border-slate-200 rounded-2xl p-4 md:p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="font-bold text-slate-900">{target.full_name}</p>
+                        <p className="text-xs text-slate-500">{target.email} · {target.student_id_code}</p>
+                        {isAdmin && (
+                          <p className="text-xs text-slate-500 mt-1">
+                            Điểm tín nhiệm: <strong>{target.current_trust_score}</strong>
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-col items-start gap-1">
+                        <span className={cn(
+                          'px-2.5 py-1 rounded-full text-[10px] font-black uppercase',
+                          target.role === 'admin'
+                            ? 'bg-rose-100 text-rose-700'
+                            : target.role === 'manager'
+                            ? 'bg-indigo-100 text-indigo-700'
+                            : 'bg-slate-100 text-slate-600'
+                        )}>
+                          {ROLE_SHORT_LABELS[target.role]} · {USER_STATUS_LABELS[target.status]}
                         </span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <span
-                          className={cn(
-                            'px-3 py-1 rounded-full text-xs font-black',
-                            u.current_trust_score >= 80
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : u.current_trust_score >= 50
-                              ? 'bg-amber-100 text-amber-700'
-                              : 'bg-red-100 text-red-700'
+                        {target.status === 'suspended' && target.suspended_until && (
+                          <span className="text-[11px] text-slate-500">
+                            Tự mở: {toDateSafe(target.suspended_until).toLocaleString('vi-VN')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2">
+                      <input
+                        aria-label={`Họ tên ${target.full_name}`}
+                        maxLength={100}
+                        value={draft.full_name}
+                        disabled={isProtected || target.account_deleted}
+                        onChange={(e) =>
+                          setUserDrafts({
+                            ...userDrafts,
+                            [target.uid]: { ...draft, full_name: e.target.value },
+                          })
+                        }
+                        className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm disabled:opacity-60"
+                      />
+                      <input
+                        aria-label={`Số điện thoại ${target.full_name}`}
+                        maxLength={30}
+                        value={draft.phone_number}
+                        disabled={isProtected || target.account_deleted}
+                        onChange={(e) =>
+                          setUserDrafts({
+                            ...userDrafts,
+                            [target.uid]: { ...draft, phone_number: e.target.value },
+                          })
+                        }
+                        className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        disabled={isProtected || busyKey === `save-user-${target.uid}`}
+                        onClick={() => handleSaveStudent(target)}
+                        className="px-3 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        <Save size={14} /> Lưu hồ sơ
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={target.status}
+                        disabled={
+                          isProtected ||
+                          busyKey === `status-${target.uid}` ||
+                          (!isAdmin && target.status === 'banned')
+                        }
+                        onChange={(e) =>
+                          handleUpdateAccountStatus(
+                            target,
+                            e.target.value as 'active' | 'suspended' | 'banned'
+                          )
+                        }
+                        className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold disabled:opacity-50"
+                      >
+                        <option value="active">Đang hoạt động</option>
+                        <option value="suspended">Cấm 7 ngày</option>
+                        {isAdmin && <option value="banned">Cấm vĩnh viễn</option>}
+                        {!isAdmin && target.status === 'banned' && (
+                          <option value="banned">Cấm vĩnh viễn (chỉ Admin)</option>
+                        )}
+                      </select>
+
+                      {isAdmin && (
+                        <>
+                          <select
+                            value={target.role}
+                            disabled={isProtected || busyKey === `role-${target.uid}`}
+                            onChange={(e) => handleChangeRole(target, e.target.value as UserRole)}
+                            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold disabled:opacity-50"
+                          >
+                            <option value="student">Sinh viên</option>
+                            <option value="manager">Manager</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                          {target.role === 'manager' && (
+                            <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(target.can_manage_support_chats)}
+                                disabled={isProtected || busyKey === `support-access-${target.uid}`}
+                                onChange={(e) => handleToggleSupportAccess(target, e.target.checked)}
+                              />
+                              Cho phép xem chat hỗ trợ
+                            </label>
                           )}
-                        >
-                          {u.current_trust_score} điểm {u.current_trust_score < 50 && '(Đã khóa Hold)'}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <span
-                          className={cn(
-                            'px-2.5 py-1 rounded-lg text-[11px] font-black uppercase',
-                            u.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-100 text-red-700'
-                          )}
-                        >
-                          {u.status}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex flex-wrap justify-end gap-2">
-                          {u.role === 'student' ? (
+                          {target.role === 'student' && (
                             <button
-                              disabled={roleLocked || cannotPromoteSuspended}
-                              title={
-                                cannotPromoteSuspended
-                                  ? 'Mở khóa tài khoản trước khi bổ nhiệm làm Manager'
-                                  : 'Bổ nhiệm làm Quản lý kiểm duyệt bài đăng & danh mục'
-                              }
-                              onClick={() => handleChangeUserRole(u, 'manager')}
-                              className="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold hover:bg-indigo-100 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                              type="button"
+                              disabled={isProtected || busyKey === `trust-${target.uid}`}
+                              onClick={() => handleAdjustTrustScore(target)}
+                              className="px-3 py-2 bg-amber-50 text-amber-800 rounded-lg text-xs font-bold disabled:opacity-50"
                             >
-                              <ShieldCheck size={13} /> Bổ nhiệm Manager
+                              Điều chỉnh điểm
                             </button>
-                          ) : (
-                            <>
-                              {u.role === 'admin' && !isRootAdmin && (
-                                <button
-                                  disabled={roleLocked || cannotPromoteSuspended}
-                                  onClick={() => handleChangeUserRole(u, 'manager')}
-                                  className="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold hover:bg-indigo-100 inline-flex items-center gap-1 disabled:opacity-40"
-                                >
-                                  <ShieldCheck size={13} /> Hạ về Manager
-                                </button>
-                              )}
-                              <button
-                                disabled={roleLocked}
-                                onClick={() => handleChangeUserRole(u, 'student')}
-                                className="px-3 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold hover:bg-amber-100 inline-flex items-center gap-1 disabled:opacity-40"
-                              >
-                                <XCircle size={13} /> Xóa quyền (về Sinh viên)
-                              </button>
-                            </>
                           )}
-                          <button
-                            disabled={busyKey === `trust-${u.uid}`}
-                            onClick={() =>
-                              handleAdjustTrust(
-                                u,
-                                -30,
-                                'NO_SHOW',
-                                'Admin xác nhận vi phạm không đến điểm hẹn (No-show: -30 điểm)'
-                              )
-                            }
-                            className="px-3 py-1.5 bg-red-50 text-red-600 rounded-xl text-xs font-bold hover:bg-red-100 inline-flex items-center gap-1 disabled:opacity-50"
-                          >
-                            <AlertTriangle size={13} /> Phạt No-show (-30đ)
-                          </button>
-                          <button
-                            disabled={busyKey === `trust-${u.uid}`}
-                            onClick={() => handleCustomTrustAdjust(u)}
-                            className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-bold hover:bg-emerald-100 disabled:opacity-50"
-                          >
-                            Điều chỉnh điểm
-                          </button>
-                          <button
-                            disabled={isSelf || isRootAdmin || busyKey === `status-${u.uid}`}
-                            onClick={() => handleToggleUserStatus(u)}
-                            className="px-3 py-1.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 inline-flex items-center gap-1 disabled:opacity-40"
-                          >
-                            {u.status === 'active' ? (
-                              <>
-                                <Lock size={13} /> Khóa TK
-                              </>
-                            ) : (
-                              <>
-                                <Unlock size={13} /> Mở khóa TK
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+            {filteredUsers.length > 0 && (
+              <Pagination
+                totalItems={filteredUsers.length}
+                currentPage={userPagination.currentPage}
+                onPageChange={userPagination.setCurrentPage}
+                pageSize={6}
+              />
+            )}
           </div>
         </div>
       )}

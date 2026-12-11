@@ -6,13 +6,40 @@ import { useAuth } from '../lib/FirebaseProvider';
 import { CATEGORY_LABELS, ItemDoc, normalizeItemDoc, toDateSafe } from '../types/schema';
 import { Package, Trash2, AlertCircle, Edit3, Eye, EyeOff } from 'lucide-react';
 import { motion } from 'motion/react';
+import { Pagination } from './Pagination';
+import { usePagination } from '../lib/usePagination';
+
+const MY_ITEMS_PAGE_SIZE = 6;
+
+type MyItemsView = 'pending' | 'approved' | 'rejected';
 
 export const MyItems: React.FC<{ onEditItem?: (item: ItemDoc) => void }> = ({ onEditItem }) => {
   const [items, setItems] = useState<ItemDoc[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [itemView, setItemView] = useState<MyItemsView>('approved');
   const { user } = useAuth();
+  const pendingItems = items.filter((item) => item.moderation_status === 'pending');
+  const approvedItems = items.filter((item) => item.moderation_status === 'approved');
+  const rejectedItems = items.filter((item) => item.moderation_status === 'rejected');
+  const pendingPagination = usePagination(pendingItems, MY_ITEMS_PAGE_SIZE);
+  const approvedPagination = usePagination(approvedItems, MY_ITEMS_PAGE_SIZE);
+  const rejectedPagination = usePagination(rejectedItems, MY_ITEMS_PAGE_SIZE);
+  const visibleItems =
+    itemView === 'pending' ? pendingItems : itemView === 'approved' ? approvedItems : rejectedItems;
+  const visiblePagination =
+    itemView === 'pending'
+      ? pendingPagination
+      : itemView === 'approved'
+        ? approvedPagination
+        : rejectedPagination;
+  const emptyMessage =
+    itemView === 'pending'
+      ? 'Không có bài đăng đang chờ duyệt.'
+      : itemView === 'approved'
+        ? 'Bạn chưa có bài đăng nào đã được duyệt.'
+        : 'Bạn chưa có bài đăng nào bị từ chối.';
 
   useEffect(() => {
     if (!user) {
@@ -111,9 +138,45 @@ export const MyItems: React.FC<{ onEditItem?: (item: ItemDoc) => void }> = ({ on
         </div>
       )}
 
+      <div className="inline-flex w-fit flex-wrap rounded-xl bg-slate-100 p-1">
+        <button
+          type="button"
+          onClick={() => setItemView('approved')}
+          aria-pressed={itemView === 'approved'}
+          className={cn(
+            'rounded-lg px-4 py-2 text-sm font-bold transition',
+            itemView === 'approved' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+          )}
+        >
+          Đã duyệt ({approvedItems.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setItemView('pending')}
+          aria-pressed={itemView === 'pending'}
+          className={cn(
+            'rounded-lg px-4 py-2 text-sm font-bold transition',
+            itemView === 'pending' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+          )}
+        >
+          Đang duyệt ({pendingItems.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setItemView('rejected')}
+          aria-pressed={itemView === 'rejected'}
+          className={cn(
+            'rounded-lg px-4 py-2 text-sm font-bold transition',
+            itemView === 'rejected' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+          )}
+        >
+          Bị từ chối ({rejectedItems.length})
+        </button>
+      </div>
+
       <div className="grid grid-cols-1 gap-4">
-        {items.length > 0 ? (
-          items.map((item) => (
+        {visibleItems.length > 0 ? (
+          visiblePagination.pageItems.map((item) => (
             <motion.div
               key={item.id}
               layout
@@ -252,10 +315,16 @@ export const MyItems: React.FC<{ onEditItem?: (item: ItemDoc) => void }> = ({ on
             <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto mb-4">
               <Package className="text-slate-300" size={32} />
             </div>
-            <p className="text-slate-400 font-bold">Bạn chưa đăng chia sẻ vật phẩm nào.</p>
+            <p className="text-slate-400 font-bold">{emptyMessage}</p>
           </div>
         )}
       </div>
+      <Pagination
+        totalItems={visibleItems.length}
+        currentPage={visiblePagination.currentPage}
+        onPageChange={visiblePagination.setCurrentPage}
+        pageSize={MY_ITEMS_PAGE_SIZE}
+      />
     </div>
   );
 };

@@ -10,6 +10,7 @@ const scheduler_1 = require("firebase-functions/v2/scheduler");
 const app = (0, app_1.initializeApp)();
 const FIRESTORE_DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "(default)";
 const db = (0, firestore_1.getFirestore)(app, FIRESTORE_DATABASE_ID);
+const ACCOUNT_SUSPENSION_DURATION_MS = 7 * 24 * 3600 * 1000;
 /**
  * FR-05 & NFR-01: Đặt giữ chỗ 24-48h & Tạo lịch hẹn nguyên tử chống Race Condition
  */
@@ -64,6 +65,9 @@ exports.createHoldOrder = (0, https_1.onCall)(async (request) => {
             throw new https_1.HttpsError("not-found", "Không tìm thấy hồ sơ sinh viên!");
         }
         const requesterData = requesterSnap.data();
+        if (requesterData.role !== "student") {
+            throw new https_1.HttpsError("permission-denied", "Chỉ tài khoản Sinh viên mới có thể đặt giữ chỗ vật phẩm.");
+        }
         const now = firestore_1.Timestamp.now();
         const nowMs = now.toMillis();
         if (requesterData.status !== "active") {
@@ -159,8 +163,8 @@ exports.createHoldOrder = (0, https_1.onCall)(async (request) => {
     });
 });
 /**
- * FR-06, FR-07 & NFR-03: Cronjob quét mỗi 5 phút tự động mở khóa sách quá hạn 24-48h,
- * trừ 10 điểm Requester và tự động khóa quyền giữ chỗ nếu điểm < 50.
+ * FR-06, FR-07 & NFR-03: Cronjob quét hold quá hạn và cấm tài khoản 7 ngày
+ * nếu điểm giảm dưới 50; FirebaseProvider tự mở tài khoản khi người dùng truy cập sau hạn.
  */
 exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes", async () => {
     const now = firestore_1.Timestamp.now();
@@ -191,13 +195,30 @@ exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes"
                 tx.get(meetupRef),
             ]);
             // Tính điểm kẹp biên [0, 200]
-            const currentScore = requesterSnap.data()?.current_trust_score ?? 100;
+            const requesterData = requesterSnap.data();
+            const currentScore = requesterData?.current_trust_score ?? 100;
             const newBalance = Math.max(0, Math.min(200, currentScore - 10));
             const appliedDelta = newBalance - currentScore;
-            // Tự động phạt khóa nhận sách 7 ngày nếu điểm < 50
+            // Khóa quyền giữ chỗ và cấm tài khoản 7 ngày khi điểm giảm dưới 50
             const holdLockedUntil = newBalance < 50
                 ? firestore_1.Timestamp.fromMillis(now.toMillis() + 7 * 24 * 3600 * 1000)
-                : requesterSnap.data()?.hold_locked_until ?? null;
+                : requesterData?.hold_locked_until ?? null;
+            const currentSuspendedUntil = requesterData?.suspended_until;
+            const currentSuspensionIsActive = requesterData?.status === "suspended" &&
+                currentSuspendedUntil &&
+                typeof currentSuspendedUntil.toMillis === "function" &&
+                currentSuspendedUntil.toMillis() > now.toMillis();
+            const shouldSuspendAccount = newBalance < 50 &&
+                newBalance < currentScore &&
+                requesterData?.status !== "banned";
+            const nextStatus = shouldSuspendAccount
+                ? "suspended"
+                : requesterData?.status ?? "active";
+            const suspendedUntil = shouldSuspendAccount
+                ? currentSuspensionIsActive
+                    ? currentSuspendedUntil
+                    : firestore_1.Timestamp.fromMillis(now.toMillis() + ACCOUNT_SUSPENSION_DURATION_MS)
+                : currentSuspendedUntil ?? null;
             // BƯỚC 1: Đổi trạng thái Hold thành expired
             tx.update(holdDoc.ref, {
                 hold_status: "expired",
@@ -224,6 +245,8 @@ exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes"
                 tx.update(requesterRef, {
                     current_trust_score: newBalance,
                     hold_locked_until: holdLockedUntil,
+                    status: nextStatus,
+                    suspended_until: suspendedUntil,
                     last_trust_ref_id: holdDoc.id,
                     updated_at: now,
                 });
