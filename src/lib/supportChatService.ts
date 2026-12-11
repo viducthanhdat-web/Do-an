@@ -126,66 +126,81 @@ export async function sendStudentMessageToSupport(
   const studentMsgRef = doc(messagesCol);
   const botMsgRef = doc(messagesCol);
 
-  const batch = writeBatch(db);
+  await runTransaction(db, async (transaction) => {
+    const chatSnap = await transaction.get(chatRef);
+    if (!chatSnap.exists()) {
+      throw new Error('Không tìm thấy cuộc trò chuyện hỗ trợ của bạn.');
+    }
 
-  batch.set(studentMsgRef, {
-    chat_id: profile.uid,
-    sender_type: 'student',
-    sender_uid: profile.uid,
-    sender_name: profile.full_name || 'Sinh viên',
-    sender_role: 'student',
-    text: trimmed,
-    intent_id: null,
-    needs_human: !reply.handled,
-    quick_replies: [],
-    ...(replyTo ? { reply_to: replyTo } : {}),
-    client_ts: nowMs,
-    created_at: nowServer,
+    const chat = chatSnap.data();
+    const isGratitude = reply.intentId === 'gratitude';
+    const shouldSendBotReply = !isGratitude || chat.thanks_acknowledged !== true;
+    const lastMessageId = shouldSendBotReply ? botMsgRef.id : studentMsgRef.id;
+    const lastMessageText = shouldSendBotReply ? reply.answer : trimmed;
+    const lastMessageSender = shouldSendBotReply ? 'bot' : 'student';
+
+    transaction.set(studentMsgRef, {
+      chat_id: profile.uid,
+      sender_type: 'student',
+      sender_uid: profile.uid,
+      sender_name: profile.full_name || 'Sinh viên',
+      sender_role: 'student',
+      text: trimmed,
+      intent_id: null,
+      needs_human: !reply.handled,
+      quick_replies: [],
+      ...(replyTo ? { reply_to: replyTo } : {}),
+      client_ts: nowMs,
+      created_at: nowServer,
+    });
+
+    if (shouldSendBotReply) {
+      transaction.set(botMsgRef, {
+        chat_id: profile.uid,
+        sender_type: 'bot',
+        sender_uid: null,
+        sender_name: BOT_DISPLAY_NAME,
+        sender_role: 'bot',
+        text: reply.answer,
+        intent_id: reply.intentId,
+        needs_human: !reply.handled,
+        quick_replies: reply.quickReplies ?? [],
+        client_ts: nowMs + 1,
+        created_at: nowServer,
+      });
+    }
+
+    const chatPatch: Record<string, unknown> = {
+      student_name: profile.full_name || 'Sinh viên',
+      student_email: profile.email || '',
+      student_code: profile.student_id_code || '',
+      student_trust_score: profile.current_trust_score ?? 100,
+      last_message_text: lastMessageText,
+      last_message_sender: lastMessageSender,
+      last_message_id: lastMessageId,
+      unread_by_student: 0,
+      thanks_acknowledged: isGratitude,
+      updated_at: nowServer,
+    };
+
+    if (shouldSendBotReply) {
+      chatPatch.unread_by_staff = increment(1);
+    }
+
+    if (!reply.handled) {
+      chatPatch.status = 'needs_human';
+      chatPatch.resolved_by = null;
+      chatPatch.escalation_reason = reply.escalationReason ?? 'unmatched';
+      chatPatch.last_unanswered_question = trimmed;
+    } else if (chat.status !== 'needs_human' && currentChatStatus !== 'needs_human') {
+      chatPatch.status = 'resolved';
+      chatPatch.resolved_by = 'bot';
+      chatPatch.escalation_reason = null;
+      chatPatch.last_unanswered_question = null;
+    }
+
+    transaction.update(chatRef, chatPatch);
   });
-
-  batch.set(botMsgRef, {
-    chat_id: profile.uid,
-    sender_type: 'bot',
-    sender_uid: null,
-    sender_name: BOT_DISPLAY_NAME,
-    sender_role: 'bot',
-    text: reply.answer,
-    intent_id: reply.intentId,
-    needs_human: !reply.handled,
-    quick_replies: reply.quickReplies ?? [],
-    client_ts: nowMs + 1,
-    created_at: nowServer,
-  });
-
-  const keepNeedsHuman = !reply.handled || currentChatStatus === 'needs_human';
-
-  const chatPatch: Record<string, any> = {
-    student_name: profile.full_name || 'Sinh viên',
-    student_email: profile.email || '',
-    student_code: profile.student_id_code || '',
-    student_trust_score: profile.current_trust_score ?? 100,
-    last_message_text: reply.answer,
-    last_message_sender: 'bot',
-    last_message_id: botMsgRef.id,
-    unread_by_staff: increment(1),
-    unread_by_student: 0,
-    updated_at: nowServer,
-  };
-
-  if (!reply.handled) {
-    chatPatch.status = 'needs_human';
-    chatPatch.resolved_by = null;
-    chatPatch.escalation_reason = reply.escalationReason ?? 'unmatched';
-    chatPatch.last_unanswered_question = trimmed;
-  } else if (!keepNeedsHuman) {
-    chatPatch.status = 'resolved';
-    chatPatch.resolved_by = 'bot';
-    chatPatch.escalation_reason = null;
-    chatPatch.last_unanswered_question = null;
-  }
-
-  batch.update(chatRef, chatPatch);
-  await batch.commit();
 
   return reply;
 }
@@ -201,7 +216,7 @@ export async function sendStaffReplyToSupport(
   replyTo?: SupportMessageReplyPreview | null
 ): Promise<void> {
   if (!hasSupportChatAccess(staffProfile)) {
-    throw new Error('Chỉ Admin hoặc Manager được Admin cấp quyền xem hộp thư hỗ trợ mới có quyền thực hiện thao tác này.');
+    throw new Error('Chỉ Admin hoặc Manager đang hoạt động mới có quyền thực hiện thao tác này.');
   }
 
   const trimmed = text.trim();
@@ -212,6 +227,7 @@ export async function sendStaffReplyToSupport(
   const nowServer = serverTimestamp();
   const chatRef = doc(db, 'support_chats', chatId);
   const staffMsgRef = doc(collection(db, 'support_chats', chatId, 'messages'));
+  const notificationRef = doc(db, 'users', chatId, 'notifications', staffMsgRef.id);
 
   const batch = writeBatch(db);
 
@@ -230,6 +246,16 @@ export async function sendStaffReplyToSupport(
     created_at: nowServer,
   });
 
+  batch.set(notificationRef, {
+    type: 'support_reply',
+    title: 'Có phản hồi từ đội ngũ hỗ trợ',
+    message: trimmed.slice(0, 500),
+    actor_uid: staffProfile.uid,
+    resource_id: chatId,
+    created_at: nowServer,
+    is_read: false,
+  });
+
   batch.update(chatRef, {
     status: 'resolved',
     resolved_by: 'staff',
@@ -243,6 +269,7 @@ export async function sendStaffReplyToSupport(
     last_message_id: staffMsgRef.id,
     unread_by_staff: 0,
     unread_by_student: increment(1),
+    thanks_acknowledged: false,
     updated_at: nowServer,
   });
 
@@ -318,7 +345,7 @@ export async function updateSupportChatStatusByStaff(
   status: SupportChatStatus
 ): Promise<void> {
   if (!hasSupportChatAccess(staffProfile)) {
-    throw new Error('Chỉ Admin hoặc Manager được Admin cấp quyền xem hộp thư hỗ trợ mới có quyền thực hiện thao tác này.');
+    throw new Error('Chỉ Admin hoặc Manager đang hoạt động mới có quyền thực hiện thao tác này.');
   }
 
   const chatRef = doc(db, 'support_chats', chatId);

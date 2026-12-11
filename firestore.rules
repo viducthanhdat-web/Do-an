@@ -2,7 +2,7 @@ rules_version = '2';
 
 // =============================================================================
 // UniExchange — Cloud Firestore Security Rules (v2)
-// Standardized snake_case Schema (8 Root Collections + 4 Subcollections)
+// Standardized snake_case Schema (8 Root Collections + 6 Subcollections)
 // =============================================================================
 //
 // Assumed Data Model
@@ -1067,6 +1067,159 @@ service cloud.firestore {
                         (incoming().role == 'admin' && incoming().status == 'active' && incoming().email == existing().email)))
                     );
 
+      match /favorites/{itemId} {
+        function isValidFavorite(data) {
+          let itemPath = /databases/$(database)/documents/items/$(itemId);
+          return data is map &&
+                 data.keys().hasAll(['item_id', 'item_title', 'created_at']) &&
+                 data.keys().hasOnly(['item_id', 'item_title', 'created_at']) &&
+                 data.item_id == itemId &&
+                 data.item_title is string &&
+                 data.item_title.size() >= 1 &&
+                 data.item_title.size() <= 100 &&
+                 data.created_at == request.time &&
+                 exists(itemPath) &&
+                 get(itemPath).data.moderation_status == 'approved' &&
+                 get(itemPath).data.item_status != 'hidden' &&
+                 get(itemPath).data.title == data.item_title;
+        }
+
+        allow read: if isOwner(userId) && isActiveStudent();
+        allow create: if isOwner(userId) &&
+                      isActiveStudent() &&
+                      isValidId(itemId) &&
+                      isValidFavorite(incoming());
+        allow delete: if isOwner(userId) && isActiveStudent();
+        allow update: if false;
+      }
+
+      match /notifications/{notificationId} {
+        function isValidNotification(data) {
+          return data is map &&
+                 data.keys().hasAll([
+                   'type', 'title', 'message', 'actor_uid', 'resource_id',
+                   'created_at', 'is_read'
+                 ]) &&
+                 data.keys().hasOnly([
+                   'type', 'title', 'message', 'actor_uid', 'resource_id',
+                   'created_at', 'is_read', 'read_at'
+                 ]) &&
+                 data.type in [
+                   'item_approved', 'item_rejected', 'item_hidden', 'hold_created',
+                   'meetup_confirmed', 'meetup_rescheduled', 'support_reply',
+                   'transaction_message'
+                 ] &&
+                 data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+                 data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+                 data.actor_uid == request.auth.uid &&
+                 isValidId(data.resource_id) &&
+                 data.created_at == request.time &&
+                 data.is_read == false &&
+                 !('read_at' in data);
+        }
+
+        function isValidItemNotification(data) {
+          let itemPath = /databases/$(database)/documents/items/$(data.resource_id);
+          let logPath = /databases/$(database)/documents/items/$(data.resource_id)/moderation_logs/$(notificationId);
+          return isStaff() &&
+                 existsAfter(itemPath) &&
+                 existsAfter(logPath) &&
+                 getAfter(itemPath).data.seller_id == userId &&
+                 getAfter(logPath).data.admin_id == request.auth.uid &&
+                 (
+                   (data.type == 'item_approved' &&
+                    getAfter(logPath).data.action == 'approve' &&
+                    getAfter(itemPath).data.moderation_status == 'approved') ||
+                   (data.type == 'item_rejected' &&
+                    getAfter(logPath).data.action == 'reject' &&
+                    getAfter(itemPath).data.moderation_status == 'rejected') ||
+                   (data.type == 'item_hidden' &&
+                    getAfter(logPath).data.action == 'hide' &&
+                    getAfter(itemPath).data.item_status == 'hidden')
+                 );
+        }
+
+        function isValidHoldNotification(data) {
+          let holdPath = /databases/$(database)/documents/holds/$(data.resource_id);
+          return isActiveStudent() &&
+                 existsAfter(holdPath) &&
+                 (
+                   (data.type == 'hold_created' &&
+                    notificationId == data.resource_id &&
+                    getAfter(holdPath).data.requester_id == request.auth.uid &&
+                    getAfter(holdPath).data.seller_id == userId &&
+                    getAfter(holdPath).data.hold_status == 'active') ||
+                   (data.type == 'meetup_confirmed' &&
+                    getAfter(holdPath).data.updated_at == request.time &&
+                    get(holdPath).data.meetup_summary.status != 'confirmed' &&
+                    getAfter(holdPath).data.seller_id == request.auth.uid &&
+                    getAfter(holdPath).data.requester_id == userId &&
+                    getAfter(holdPath).data.meetup_summary.status == 'confirmed') ||
+                   (data.type == 'meetup_rescheduled' &&
+                    getAfter(holdPath).data.updated_at == request.time &&
+                    getAfter(holdPath).data.meetup_summary.status == 'rescheduled' &&
+                    (
+                      get(holdPath).data.meetup_summary.proposed_time !=
+                        getAfter(holdPath).data.meetup_summary.proposed_time ||
+                      get(holdPath).data.meetup_summary.location_name !=
+                        getAfter(holdPath).data.meetup_summary.location_name
+                    ) &&
+                    (
+                      (getAfter(holdPath).data.seller_id == request.auth.uid &&
+                       getAfter(holdPath).data.requester_id == userId) ||
+                      (getAfter(holdPath).data.requester_id == request.auth.uid &&
+                       getAfter(holdPath).data.seller_id == userId)
+                    ))
+                 );
+        }
+
+        function isValidSupportReplyNotification(data) {
+          let chatPath = /databases/$(database)/documents/support_chats/$(data.resource_id);
+          let messagePath = /databases/$(database)/documents/support_chats/$(data.resource_id)/messages/$(notificationId);
+          return isStaff() &&
+                 data.resource_id == userId &&
+                 existsAfter(chatPath) &&
+                 existsAfter(messagePath) &&
+                 getAfter(chatPath).data.last_message_id == notificationId &&
+                 getAfter(chatPath).data.last_message_sender == 'staff' &&
+                 getAfter(messagePath).data.sender_type == 'staff' &&
+                 getAfter(messagePath).data.sender_uid == request.auth.uid;
+        }
+
+        function isValidHoldMessageNotification(data) {
+          let holdPath = /databases/$(database)/documents/holds/$(data.resource_id);
+          let messagePath = /databases/$(database)/documents/holds/$(data.resource_id)/messages/$(notificationId);
+          return isActiveStudent() &&
+                 existsAfter(holdPath) &&
+                 existsAfter(messagePath) &&
+                 getAfter(messagePath).data.sender_uid == request.auth.uid &&
+                 (
+                   (getAfter(holdPath).data.requester_id == request.auth.uid &&
+                    getAfter(holdPath).data.seller_id == userId) ||
+                   (getAfter(holdPath).data.seller_id == request.auth.uid &&
+                    getAfter(holdPath).data.requester_id == userId)
+                 );
+        }
+
+        allow get, list: if isOwner(userId);
+        allow create: if isSignedIn() &&
+                      userId != request.auth.uid &&
+                      isValidNotification(incoming()) &&
+                      (
+                        isValidItemNotification(incoming()) ||
+                        isValidHoldNotification(incoming()) ||
+                        (incoming().type == 'support_reply' &&
+                         isValidSupportReplyNotification(incoming())) ||
+                        (incoming().type == 'transaction_message' &&
+                         isValidHoldMessageNotification(incoming()))
+                      );
+        allow update: if isOwner(userId) &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['is_read', 'read_at']) &&
+                      incoming().is_read == true &&
+                      incoming().read_at == request.time;
+        allow delete: if isOwner(userId);
+      }
+
       // 2. Append-only Immutable Trust Score Ledger
       match /trust_history/{logId} {
         allow read: if isOwner(userId) || isAdmin();
@@ -1247,6 +1400,97 @@ service cloud.firestore {
 
         allow update, delete: if false;
       }
+    }
+
+    // Item reports are submitted by students and reviewed by active staff.
+    match /item_reports/{reportId} {
+      allow get: if isStaff() ||
+                 (isSignedIn() && resource.data.reporter_uid == request.auth.uid);
+      allow list: if isStaff();
+
+      allow create: if isActiveStudent() &&
+                    isValidId(reportId) &&
+                    incoming().keys().hasAll([
+                      'item_id', 'item_title', 'reporter_uid', 'reporter_name',
+                      'reason', 'details', 'status', 'resolved_by_uid',
+                      'resolution_note', 'created_at', 'updated_at'
+                    ]) &&
+                    incoming().keys().hasOnly([
+                      'item_id', 'item_title', 'reporter_uid', 'reporter_name',
+                      'reason', 'details', 'status', 'resolved_by_uid',
+                      'resolution_note', 'created_at', 'updated_at'
+                    ]) &&
+                    isValidId(incoming().item_id) &&
+                    reportId == incoming().item_id + '_' + request.auth.uid &&
+                    incoming().item_title is string &&
+                    incoming().item_title.size() >= 1 &&
+                    incoming().item_title.size() <= 100 &&
+                    incoming().reporter_uid == request.auth.uid &&
+                    incoming().reporter_name is string &&
+                    incoming().reporter_name.size() >= 1 &&
+                    incoming().reporter_name.size() <= 100 &&
+                    incoming().reason in [
+                      'incorrect_info', 'spam', 'prohibited', 'suspicious', 'other'
+                    ] &&
+                    incoming().details is string &&
+                    incoming().details.size() <= 500 &&
+                    incoming().status == 'open' &&
+                    incoming().resolved_by_uid == null &&
+                    incoming().resolution_note == '' &&
+                    incoming().created_at == request.time &&
+                    incoming().updated_at == request.time &&
+                    exists(/databases/$(database)/documents/items/$(incoming().item_id)) &&
+                    get(/databases/$(database)/documents/items/$(incoming().item_id)).data.seller_id != request.auth.uid &&
+                    get(/databases/$(database)/documents/items/$(incoming().item_id)).data.title == incoming().item_title &&
+                    get(/databases/$(database)/documents/items/$(incoming().item_id)).data.moderation_status == 'approved' &&
+                    get(/databases/$(database)/documents/items/$(incoming().item_id)).data.item_status != 'hidden';
+
+      allow update: if isStaff() &&
+                    resource.data.status == 'open' &&
+                    incoming().item_id == existing().item_id &&
+                    incoming().reporter_uid == existing().reporter_uid &&
+                    incoming().created_at == existing().created_at &&
+                    incoming().updated_at == request.time &&
+                    incoming().status in ['resolved', 'dismissed'] &&
+                    incoming().resolved_by_uid == request.auth.uid &&
+                    incoming().resolution_note is string &&
+                    incoming().resolution_note.size() <= 500 &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'status', 'resolved_by_uid', 'resolution_note', 'updated_at'
+                    ]);
+
+      allow delete: if false;
+    }
+
+    match /staff_notifications/{notificationId} {
+      allow get, list: if isStaff();
+      allow create: if isActiveStudent() &&
+                    isValidId(notificationId) &&
+                    incoming().keys().hasAll([
+                      'type', 'title', 'message', 'actor_uid', 'resource_id',
+                      'created_at', 'is_read'
+                    ]) &&
+                    incoming().keys().hasOnly([
+                      'type', 'title', 'message', 'actor_uid', 'resource_id',
+                      'created_at', 'is_read'
+                    ]) &&
+                    incoming().type == 'new_report' &&
+                    incoming().title == 'Báo cáo bài đăng mới' &&
+                    incoming().message is string &&
+                    incoming().message.size() >= 1 &&
+                    incoming().message.size() <= 500 &&
+                    incoming().actor_uid == request.auth.uid &&
+                    incoming().resource_id == notificationId &&
+                    incoming().created_at == request.time &&
+                    incoming().is_read == false &&
+                    existsAfter(/databases/$(database)/documents/item_reports/$(notificationId)) &&
+                    getAfter(/databases/$(database)/documents/item_reports/$(notificationId)).data.reporter_uid == request.auth.uid &&
+                    getAfter(/databases/$(database)/documents/item_reports/$(notificationId)).data.status == 'open';
+      allow update: if isStaff() &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['is_read', 'read_at']) &&
+                    incoming().is_read == true &&
+                    incoming().read_at == request.time;
+      allow delete: if false;
     }
 
     // =========================================================================
@@ -1436,16 +1680,14 @@ service cloud.firestore {
 
     // =========================================================================
     // 12. /support_chats/{chatId} + /support_chats/{chatId}/messages/{msgId}
-    // Phân quyền bảo mật: Admin có toàn quyền; Manager mặc định bị khóa
-    // (chỉ xem khi được Admin cấp quyền can_manage_support_chats == true).
+    // Admin và Manager đang hoạt động cùng xử lý hộp thư hỗ trợ.
     // =========================================================================
 
     function isAuthorizedSupportManager() {
       let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
       return userDoc != null &&
              userDoc.data.get('status', 'active') == 'active' &&
-             userDoc.data.get('role', '') == 'manager' &&
-             userDoc.data.get('can_manage_support_chats', false) == true;
+             userDoc.data.get('role', '') == 'manager';
     }
 
     function canAccessAllSupportChats() {

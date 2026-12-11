@@ -23,6 +23,8 @@ export const DEFAULT_STUDENT_QUICK_REPLIES = [
   'Phí giao dịch',
 ];
 
+const GRATITUDE_REPLY = 'Cảm ơn bạn đã tin dùng hệ thống của chúng tôi!';
+
 export const BOT_INTENTS: BotIntent[] = [
   {
     id: 'greeting',
@@ -159,6 +161,51 @@ const HUMAN_HANDOFF_PATTERNS = [
   'admin oi',
 ];
 
+const GRATITUDE_WORDS = new Set([
+  'a',
+  'ad',
+  'admin',
+  'ban',
+  'cam',
+  'da',
+  'duoc',
+  'em',
+  'nha',
+  'nhe',
+  'nhieu',
+  'nhiu',
+  'oke',
+  'ok',
+  'on',
+  'rat',
+  'roi',
+  'so',
+  'shop',
+  'thank',
+  'thanks',
+  'thx',
+  'tks',
+  'vang',
+  'you',
+  'lot',
+  'much',
+]);
+
+const GRATITUDE_MARKERS = new Set(['cam', 'da', 'on', 'thank', 'thanks', 'thx', 'tks', 'vang']);
+
+function isGratitudeMessage(message: string): boolean {
+  const words = removeAccents(message)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  return (
+    words.length > 0 &&
+    words.some((word) => GRATITUDE_MARKERS.has(word)) &&
+    words.every((word) => GRATITUDE_WORDS.has(word))
+  );
+}
+
 /**
  * Chuẩn hóa chuỗi bỏ dấu tiếng Việt để tăng độ chính xác khi so khớp.
  */
@@ -234,6 +281,14 @@ export const getBotReply = (userMessage: string): BotReplyResult => {
       intentId: null,
       answer: 'Bạn hãy nhập nội dung câu hỏi nhé!',
       quickReplies: DEFAULT_STUDENT_QUICK_REPLIES,
+    };
+  }
+
+  if (isGratitudeMessage(userMessage)) {
+    return {
+      handled: true,
+      intentId: 'gratitude',
+      answer: GRATITUDE_REPLY,
     };
   }
 

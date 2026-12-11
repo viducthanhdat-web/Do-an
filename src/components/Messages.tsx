@@ -13,6 +13,7 @@ import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
 import {
   DEFAULT_STUDENT_QUICK_REPLIES,
+  removeAccents,
 } from '../lib/chatbotService';
 import {
   ensureStudentSupportChat,
@@ -42,10 +43,8 @@ import {
   Bot,
   CheckCircle,
   CheckCircle2,
-  Clock,
   Copy,
   Headset,
-  Lock,
   MessageCircle,
   RotateCcw,
   Reply,
@@ -128,6 +127,7 @@ export const Messages: React.FC<{
   const [studentLoading, setStudentLoading] = useState(true);
   const [requesterHoldChats, setRequesterHoldChats] = useState<HoldDoc[]>([]);
   const [sellerHoldChats, setSellerHoldChats] = useState<HoldDoc[]>([]);
+  const [studentConversationSearch, setStudentConversationSearch] = useState('');
   const [legacyHoldPreviews, setLegacyHoldPreviews] = useState<Record<string, HoldChatPreview>>({});
   const [holdChatsLoading, setHoldChatsLoading] = useState(false);
   const [localSelectedHoldChatId, setLocalSelectedHoldChatId] = useState<string | null>(null);
@@ -350,6 +350,18 @@ export const Messages: React.FC<{
       );
   }, [studentHolds, legacyHoldPreviews]);
 
+  const filteredStudentExchangeChats = useMemo(() => {
+    const keyword = removeAccents(studentConversationSearch);
+    if (!keyword) return studentExchangeChats;
+    return studentExchangeChats.filter((hold) => {
+      const partnerName =
+        hold.requester_id === user?.uid
+          ? hold.seller_summary?.full_name || 'Người đăng'
+          : hold.requester_summary?.full_name || 'Người nhận';
+      return removeAccents(partnerName).includes(keyword);
+    });
+  }, [studentExchangeChats, studentConversationSearch, user?.uid]);
+
   const activeHoldChat = studentHolds.find((hold) => hold.id === activeHoldChatId) || null;
 
   useEffect(() => {
@@ -358,7 +370,7 @@ export const Messages: React.FC<{
     }
   }, [selectedHoldChatId]);
 
-  // 2. Lắng nghe toàn bộ danh sách hội thoại cho Admin / Manager được cấp quyền
+  // 2. Lắng nghe toàn bộ danh sách hội thoại cho Admin và Manager đang hoạt động
   useEffect(() => {
     if (!user || !canManageSupport || effectiveMode !== 'staff') return;
 
@@ -432,7 +444,7 @@ export const Messages: React.FC<{
     [staffChats, selectedChatId]
   );
 
-  // 3. Lắng nghe tin nhắn của hội thoại mà Admin/Manager được cấp quyền đang mở
+  // 3. Lắng nghe tin nhắn của hội thoại staff đang mở
   useEffect(() => {
     if (!user || !canManageSupport || effectiveMode !== 'staff' || !selectedChatId) {
       setSelectedChatMessages([]);
@@ -877,10 +889,6 @@ export const Messages: React.FC<{
                   <MessageCircle size={16} />
                   Hỗ trợ Sinh viên
                 </h2>
-                <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full flex items-center gap-1">
-                  <Lock size={10} />
-                  Phòng riêng
-                </span>
               </div>
 
               <button
@@ -906,20 +914,6 @@ export const Messages: React.FC<{
                     </div>
                   </div>
 
-                  <div className="pt-1 border-t border-slate-200/80 flex items-center justify-between">
-                    <span className="text-[11px] text-slate-500">Trạng thái:</span>
-                    {studentChat?.status === 'needs_human' ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                        <Clock size={11} />
-                        Đang chờ Admin/Manager
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
-                        <CheckCircle2 size={11} />
-                        Bot sẵn sàng hỗ trợ
-                      </span>
-                    )}
-                  </div>
                 </div>
               </button>
 
@@ -927,15 +921,33 @@ export const Messages: React.FC<{
                 <div className="flex-1 min-h-0 border-t border-slate-100 flex flex-col">
                   <div className="px-4 py-3 flex items-center justify-between bg-white shrink-0">
                     <h3 className="text-xs font-bold text-slate-800">Tin nhắn giao dịch</h3>
-                    <span className="text-[10px] text-slate-400">{studentExchangeChats.length}</span>
+                    <span className="text-[10px] text-slate-400">{filteredStudentExchangeChats.length}</span>
+                  </div>
+                  <div className="relative px-2 pb-2 bg-white shrink-0">
+                    <Search
+                      size={14}
+                      className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                      type="search"
+                      value={studentConversationSearch}
+                      onChange={(event) => setStudentConversationSearch(event.target.value)}
+                      placeholder="Tìm tên người đối thoại..."
+                      aria-label="Tìm tên người đối thoại"
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-8 pr-3 text-xs outline-none focus:ring-2 focus:ring-slate-300"
+                    />
                   </div>
                   <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2 bg-slate-50/50">
                     {studentExchangeChats.length === 0 ? (
                       <p className="px-4 pb-4 text-[11px] text-slate-400">
                         Tin nhắn với người hẹn sẽ xuất hiện ở đây.
                       </p>
+                    ) : filteredStudentExchangeChats.length === 0 ? (
+                      <p className="px-4 pb-4 text-[11px] text-slate-400">
+                        Không tìm thấy người đối thoại phù hợp.
+                      </p>
                     ) : (
-                      studentExchangeChats.map((hold) => {
+                      filteredStudentExchangeChats.map((hold) => {
                         const legacyPreview = legacyHoldPreviews[hold.id];
                         const lastSenderUid =
                           hold.last_chat_message_sender_uid || legacyPreview?.sender_uid;
@@ -1107,10 +1119,6 @@ export const Messages: React.FC<{
                     <div>
                       <p className="text-sm font-bold text-slate-900">
                         Trợ lý UniExchange (Chatbot & Ban Hỗ Trợ)
-                      </p>
-                      <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
-                        Phạm vi Sinh viên · Tín nhiệm {profile?.current_trust_score ?? 100}
                       </p>
                     </div>
                   </div>

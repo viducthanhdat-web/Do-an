@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { useAuth } from '../lib/FirebaseProvider';
 import { cn, formatUserError, logFirestoreError, OperationType } from '../lib/utils';
+import { useStudentFavorites } from '../lib/useStudentFavorites';
 import {
   CATEGORY_LABELS,
   CONDITION_LABELS,
@@ -12,6 +14,7 @@ import {
 } from '../types/schema';
 import {
   Search,
+  SlidersHorizontal,
   BookOpen,
   Cpu,
   Clock,
@@ -20,6 +23,7 @@ import {
   Info,
   Gift,
   Award,
+  Heart,
 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { vi } from 'date-fns/locale';
@@ -28,6 +32,13 @@ import { Pagination } from './Pagination';
 import { usePagination } from '../lib/usePagination';
 
 export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = ({ onSelectItem }) => {
+  const { profile } = useAuth();
+  const {
+    favoriteIds,
+    savingIds,
+    errorMsg: favoriteError,
+    toggleFavorite,
+  } = useStudentFavorites();
   const [items, setItems] = useState<ItemDoc[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -35,6 +46,8 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [priceFilter, setPriceFilter] = useState<'all' | 'gift' | 'sell'>('all');
   const [conditionFilter, setConditionFilter] = useState<'all' | ConditionLevel>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'price-asc' | 'price-desc'>('newest');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     const q = query(
@@ -77,19 +90,28 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
     const matchesPrice =
       priceFilter === 'all' ||
       (priceFilter === 'gift' && (item.item_type === 'gift' || item.price === 0)) ||
-      (priceFilter === 'sell' && item.price > 0);
+      (priceFilter === 'sell' && (item.item_type === 'sell' || item.price > 0));
     const matchesCondition = conditionFilter === 'all' || item.condition_level === conditionFilter;
 
     return matchesSearch && matchesCategory && matchesPrice && matchesCondition;
   });
-  const { currentPage, pageItems, setCurrentPage } = usePagination(filteredItems);
+  const sortedItems = [...filteredItems].sort((a, b) => {
+    if (sortBy === 'price-asc') return a.price - b.price;
+    if (sortBy === 'price-desc') return b.price - a.price;
+    return toDateSafe(b.created_at).getTime() - toDateSafe(a.created_at).getTime();
+  });
+  const { currentPage, pageItems, setCurrentPage } = usePagination(sortedItems);
+  const activeFilterCount =
+    Number(categoryFilter !== 'all') +
+    Number(priceFilter !== 'all') +
+    Number(conditionFilter !== 'all') +
+    Number(sortBy !== 'newest');
 
+  const categoryIds = Array.from(new Set(items.map((item) => item.category_id)))
+    .sort((a, b) => a.localeCompare(b, 'vi'));
   const categories = [
     { id: 'all', label: 'Tất cả' },
-    { id: 'giao-trinh', label: 'Giáo trình' },
-    { id: 'thiet-bi', label: 'Thiết bị' },
-    { id: 'tai-lieu', label: 'Tài liệu' },
-    { id: 'khac', label: 'Khác' },
+    ...categoryIds.map((id) => ({ id, label: CATEGORY_LABELS[id] || id })),
   ];
 
   if (loading) {
@@ -109,105 +131,133 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
           {loadError}
         </div>
       )}
-      {/* Row 1: Search & Category Tabs */}
-      <div className="flex flex-col lg:flex-row gap-4 items-stretch lg:items-center justify-between">
-        <div className="relative w-full lg:w-96">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-          <input
-            type="text"
-            placeholder="Tìm theo tên sách, mã môn học (VD: INT1313, Giải tích)..."
-            value={searchTerm}
-            onChange={(e) => {
-              setSearchTerm(e.target.value);
-              setCurrentPage(1);
-            }}
-            className="w-full pl-12 pr-4 py-3 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-slate-900 focus:border-transparent outline-none transition-all shadow-sm text-sm font-medium"
-          />
+      {favoriteError && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-red-700 text-sm font-semibold">
+          {favoriteError}
         </div>
-
-        <div className="flex items-center gap-1.5 p-1 bg-slate-200/60 rounded-xl overflow-x-auto">
-          {categories.map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => {
-                setCategoryFilter(cat.id);
+      )}
+      <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="relative min-w-0 flex-1">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={17} />
+            <input
+              type="search"
+              placeholder="Tìm tên vật phẩm hoặc mã môn..."
+              value={searchTerm}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
                 setCurrentPage(1);
               }}
-              className={cn(
-                'px-4 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap',
-                categoryFilter === cat.id
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-500 hover:text-slate-800'
-              )}
-            >
-              {cat.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Row 2: Free 0đ Filter & Condition Filter (FR-04) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-black uppercase tracking-wider text-slate-400 mr-1">Hình thức:</span>
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3 text-sm outline-none transition focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+            />
+          </div>
           <button
-            onClick={() => {
-              setPriceFilter('all');
-              setCurrentPage(1);
-            }}
+            type="button"
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen((open) => !open)}
             className={cn(
-              'px-3.5 py-1.5 rounded-full text-xs font-bold transition-all',
-              priceFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              'inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-bold transition',
+              filtersOpen || activeFilterCount > 0
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             )}
           >
-            Tất cả ({items.length})
-          </button>
-          <button
-            onClick={() => {
-              setPriceFilter(priceFilter === 'gift' ? 'all' : 'gift');
-              setCurrentPage(1);
-            }}
-            className={cn(
-              'px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5',
-              priceFilter === 'gift'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+            <SlidersHorizontal size={16} />
+            Bộ lọc &amp; sắp xếp
+            {activeFilterCount > 0 && (
+              <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-black text-slate-900">
+                {activeFilterCount}
+              </span>
             )}
-          >
-            <Gift size={13} />
-            Tặng miễn phí (0 đồng)
-          </button>
-          <button
-            onClick={() => {
-              setPriceFilter(priceFilter === 'sell' ? 'all' : 'sell');
-              setCurrentPage(1);
-            }}
-            className={cn(
-              'px-3.5 py-1.5 rounded-full text-xs font-bold transition-all',
-              priceFilter === 'sell' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            )}
-          >
-            Giá tượng trưng
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-black uppercase tracking-wider text-slate-400">Tình trạng:</span>
-          <select
-            value={conditionFilter}
-            onChange={(e) => {
-              setConditionFilter(e.target.value as ConditionLevel | 'all');
-              setCurrentPage(1);
-            }}
-            className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none"
-          >
-            <option value="all">Mọi tình trạng</option>
-            <option value="new_99">Mới 95–99%</option>
-            <option value="used_good">Tốt (80–90%)</option>
-            <option value="used_acceptable">Khá (60–75%, có ghi chú)</option>
-          </select>
-        </div>
-      </div>
+        {filtersOpen && (
+          <div className="mt-3 grid grid-cols-1 gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="space-y-1 text-[11px] font-bold text-slate-500">
+              Danh mục
+              <select
+                value={categoryFilter}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-slate-200"
+              >
+                <option value="all">Tất cả danh mục</option>
+                {categories.filter((category) => category.id !== 'all').map((category) => (
+                  <option key={category.id} value={category.id}>{category.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-[11px] font-bold text-slate-500">
+              Hình thức
+              <select
+                value={priceFilter}
+                onChange={(e) => {
+                  setPriceFilter(e.target.value as 'all' | 'gift' | 'sell');
+                  setCurrentPage(1);
+                }}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-slate-200"
+              >
+                <option value="all">Tất cả hình thức</option>
+                <option value="gift">Tặng miễn phí</option>
+                <option value="sell">Giá tượng trưng</option>
+              </select>
+            </label>
+            <label className="space-y-1 text-[11px] font-bold text-slate-500">
+              Tình trạng
+              <select
+                value={conditionFilter}
+                onChange={(e) => {
+                  setConditionFilter(e.target.value as ConditionLevel | 'all');
+                  setCurrentPage(1);
+                }}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-slate-200"
+              >
+                <option value="all">Mọi tình trạng</option>
+                <option value="new_99">Mới 95–99%</option>
+                <option value="used_good">Tốt (80–90%)</option>
+                <option value="used_acceptable">Khá (60–75%)</option>
+              </select>
+            </label>
+            <label className="space-y-1 text-[11px] font-bold text-slate-500">
+              Sắp xếp
+              <select
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(e.target.value as typeof sortBy);
+                  setCurrentPage(1);
+                }}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-slate-200"
+              >
+                <option value="newest">Mới nhất</option>
+                <option value="price-asc">Giá thấp đến cao</option>
+                <option value="price-desc">Giá cao đến thấp</option>
+              </select>
+            </label>
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryFilter('all');
+                  setPriceFilter('all');
+                  setConditionFilter('all');
+                  setSortBy('newest');
+                  setCurrentPage(1);
+                }}
+                className="text-left text-xs font-bold text-slate-500 underline underline-offset-2 hover:text-slate-900 sm:col-span-2 lg:col-span-4"
+              >
+                Đặt lại
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      <p className="text-xs font-semibold text-slate-500">
+        {sortedItems.length} vật phẩm phù hợp
+      </p>
 
       {/* Items Grid */}
       {filteredItems.length > 0 ? (
@@ -242,6 +292,22 @@ export const Marketplace: React.FC<{ onSelectItem: (item: ItemDoc) => void }> = 
                     {item.subject_name || item.subject_id || CATEGORY_LABELS[item.category_id]}
                   </span>
                 </div>
+
+                {profile?.role === 'student' && profile.status === 'active' && (
+                  <button
+                    type="button"
+                    disabled={savingIds.has(item.id)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void toggleFavorite(item);
+                    }}
+                    aria-label={favoriteIds.has(item.id) ? 'Bỏ khỏi yêu thích' : 'Thêm vào yêu thích'}
+                    title={favoriteIds.has(item.id) ? 'Bỏ khỏi yêu thích' : 'Yêu thích'}
+                    className="absolute right-4 top-4 inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-rose-600 shadow-sm transition hover:bg-rose-50 disabled:opacity-50"
+                  >
+                    <Heart size={17} fill={favoriteIds.has(item.id) ? 'currentColor' : 'none'} />
+                  </button>
+                )}
 
                 <div className="absolute bottom-4 right-4">
                   <div

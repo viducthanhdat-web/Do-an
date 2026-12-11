@@ -111,11 +111,22 @@ export const HoldChatPanel: React.FC<HoldChatPanelProps> = ({
     try {
       const holdRef = doc(db, 'holds', hold.id);
       const messageRef = doc(collection(db, 'holds', hold.id, 'messages'));
+      const recipientUid = currentUserId === hold.requester_id ? hold.seller_id : hold.requester_id;
+      const notificationRef = doc(db, 'users', recipientUid, 'notifications', messageRef.id);
       const batch = writeBatch(db);
       batch.set(messageRef, {
         sender_uid: currentUserId,
         text: trimmed,
         created_at: serverTimestamp(),
+      });
+      batch.set(notificationRef, {
+        type: 'transaction_message',
+        title: `Tin nhắn mới về "${hold.item_title}"`,
+        message: trimmed.slice(0, 500),
+        actor_uid: currentUserId,
+        resource_id: hold.id,
+        created_at: serverTimestamp(),
+        is_read: false,
       });
       batch.update(holdRef, {
         last_chat_message_id: messageRef.id,

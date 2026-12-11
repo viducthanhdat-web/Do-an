@@ -2,13 +2,15 @@ import React, { useEffect, useState } from 'react';
 import { collection, doc, getDocs, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
-import { createHoldWithTransaction, validateHoldWindow } from '../lib/exchangeService';
+import { useStudentFavorites } from '../lib/useStudentFavorites';
+import { createHoldWithTransaction, reportItem, validateHoldWindow } from '../lib/exchangeService';
 import { formatUserError, logFirestoreError, OperationType } from '../lib/utils';
 import {
   CATEGORY_LABELS,
   CONDITION_LABELS,
   DEFAULT_MEETUP_LOCATIONS,
   ItemDoc,
+  ItemReportReason,
   MeetupLocationDoc,
   normalizeItemDoc,
 } from '../types/schema';
@@ -24,6 +26,8 @@ import {
   Cpu,
   Clock,
   Award,
+  Heart,
+  Flag,
 } from 'lucide-react';
 import { addHours, format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
@@ -47,6 +51,12 @@ export const ItemDetail: React.FC<{
   onViewMyHolds?: () => void;
 }> = ({ item, onClose, onViewMyHolds }) => {
   const { user, profile } = useAuth();
+  const {
+    favoriteIds,
+    savingIds,
+    errorMsg: favoriteError,
+    toggleFavorite,
+  } = useStudentFavorites();
   const [liveItem, setLiveItem] = useState<ItemDoc>(item);
   const [itemUnavailableMsg, setItemUnavailableMsg] = useState('');
   const [activeImageIdx, setActiveImageIdx] = useState(0);
@@ -58,6 +68,12 @@ export const ItemDetail: React.FC<{
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [holdResult, setHoldResult] = useState<{ expiresAt: Date; locationName: string } | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState<ItemReportReason>('incorrect_info');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState('');
+  const [reportSuccess, setReportSuccess] = useState(false);
 
   useEffect(() => {
     setLiveItem(item);
@@ -149,6 +165,24 @@ export const ItemDetail: React.FC<{
     }
   };
 
+  const handleReport = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!profile || profile.role !== 'student') return;
+    setReportBusy(true);
+    setReportError('');
+    setReportSuccess(false);
+    try {
+      await reportItem(liveItem.id, profile, reportReason, reportDetails);
+      setReportSuccess(true);
+      setReportOpen(false);
+      setReportDetails('');
+    } catch (error) {
+      setReportError(formatUserError(error, 'Không thể gửi báo cáo bài đăng.'));
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 lg:p-8">
       <motion.div
@@ -219,7 +253,38 @@ export const ItemDetail: React.FC<{
                     <ShieldCheck size={15} className="text-emerald-600" />
                     Đã kiểm duyệt · {CONDITION_LABELS[liveItem.condition_level]}
                   </div>
-                  <h2 className="text-2xl lg:text-3xl font-bold text-slate-900 mb-3">{liveItem.title}</h2>
+                  <div className="mb-3 flex items-start justify-between gap-3">
+                    <h2 className="text-2xl lg:text-3xl font-bold text-slate-900">
+                      {liveItem.title}
+                    </h2>
+                    {profile?.role === 'student' && profile.status === 'active' && !isSeller && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReportError('');
+                          setReportOpen((open) => !open);
+                        }}
+                        aria-label="Báo cáo bài đăng"
+                        title="Báo cáo bài đăng"
+                        className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                      >
+                        <Flag size={15} />
+                        <span className="hidden sm:inline">Báo cáo</span>
+                      </button>
+                    )}
+                    {profile?.role === 'student' && profile.status === 'active' && (
+                      <button
+                        type="button"
+                        disabled={savingIds.has(liveItem.id)}
+                        onClick={() => void toggleFavorite(liveItem)}
+                        aria-label={favoriteIds.has(liveItem.id) ? 'Bỏ khỏi yêu thích' : 'Thêm vào yêu thích'}
+                        title={favoriteIds.has(liveItem.id) ? 'Bỏ khỏi yêu thích' : 'Yêu thích'}
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-slate-200 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        <Heart size={19} fill={favoriteIds.has(liveItem.id) ? 'currentColor' : 'none'} />
+                      </button>
+                    )}
+                  </div>
                   <div className="flex items-center gap-3 flex-wrap">
                     <span
                       className={`text-2xl font-black ${
@@ -239,10 +304,75 @@ export const ItemDetail: React.FC<{
                   <p className="text-sm text-slate-700 font-medium leading-relaxed">{liveItem.description}</p>
                 </div>
 
+                {reportSuccess && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">
+                    Đã gửi báo cáo. Admin/Manager sẽ xem xét bài đăng này.
+                  </div>
+                )}
+                {reportError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-700">
+                    {reportError}
+                  </div>
+                )}
+                {reportOpen && (
+                  <form onSubmit={handleReport} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">Báo cáo bài đăng</h4>
+                      <p className="mt-1 text-xs text-slate-500">Chọn lý do phù hợp; báo cáo chỉ được gửi đến Admin và Manager.</p>
+                    </div>
+                    <label className="block space-y-1 text-xs font-bold text-slate-600">
+                      Lý do
+                      <select
+                        value={reportReason}
+                        onChange={(event) => setReportReason(event.target.value as ItemReportReason)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-800"
+                      >
+                        <option value="incorrect_info">Thông tin sai lệch</option>
+                        <option value="spam">Spam / quảng cáo</option>
+                        <option value="prohibited">Vật phẩm không phù hợp</option>
+                        <option value="suspicious">Nghi ngờ lừa đảo</option>
+                        <option value="other">Lý do khác</option>
+                      </select>
+                    </label>
+                    <label className="block space-y-1 text-xs font-bold text-slate-600">
+                      Chi tiết (không bắt buộc)
+                      <textarea
+                        value={reportDetails}
+                        onChange={(event) => setReportDetails(event.target.value.slice(0, 500))}
+                        rows={3}
+                        maxLength={500}
+                        placeholder="Mô tả ngắn để đội ngũ kiểm duyệt kiểm tra..."
+                        className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-800"
+                      />
+                    </label>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setReportOpen(false)}
+                        className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={reportBusy}
+                        className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-700 disabled:opacity-50"
+                      >
+                        {reportBusy ? 'Đang gửi...' : 'Gửi báo cáo'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
                 {errorMsg && (
                   <div className="p-4 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-2.5 text-red-700 text-sm font-semibold">
                     <AlertCircle size={18} className="shrink-0 mt-0.5" />
                     <span>{errorMsg}</span>
+                  </div>
+                )}
+                {favoriteError && (
+                  <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-red-700 text-sm font-semibold">
+                    {favoriteError}
                   </div>
                 )}
 

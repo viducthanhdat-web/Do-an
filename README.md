@@ -38,12 +38,15 @@
 | **`FR-01`** | Xác thực & Hồ sơ | Sinh viên, Admin | Đăng nhập Email trường / Google / SĐT OTP; khởi tạo hồ sơ `100` điểm uy tín & xem sổ cái `trust_history`. |
 | **`FR-02`** | Đăng tin & Quản lý đồ | Sinh viên (`Seller / Donor`) | Chỉ Sinh viên được đăng và quản lý bài đăng; Admin/Manager không có mục Đồ của tôi hoặc Đăng tin mới. Bài đăng tặng `0đ` (`gift`) hoặc nhượng giá tượng trưng (`sell`) kèm ảnh, mã môn học & độ mới; chia thành đang duyệt, đã duyệt và bị từ chối, mỗi tab phân trang 6 bài; xóa khi chưa `held`. |
 | **`FR-03`** | Kiểm duyệt & Danh mục | `Admin`, `Manager` | Tách danh sách chờ duyệt và lịch sử kiểm duyệt; phân trang 6 bài/mỗi trang. Duyệt / từ chối / ẩn bài đăng (ghi vết `moderation_logs`); quản trị `categories`, `subjects`, `meetup_locations`. |
-| **`FR-04`** | Tìm kiếm & Bộ lọc `0đ` | `Requester` | Tìm nhanh theo tên sách/mã học phần, lọc danh mục, tình trạng và bộ lọc chuyên biệt **"Tặng miễn phí (0 đồng)"**. |
+| **`FR-04`** | Tìm kiếm, Bộ lọc & Yêu thích | `Requester` | Tìm nhanh theo tên sách/mã học phần; lọc danh mục/tình trạng, hình thức, sắp xếp theo giá/ngày đăng và quản lý vật phẩm yêu thích. Yêu thích không giữ chỗ hay tạo giao dịch. |
 | **`FR-05`** | Giữ chỗ `24–48h` & Hẹn gặp | Sinh viên (`Requester`, `Seller`) | Khóa độc quyền vật phẩm trong `24h` hoặc `48h`, chọn điểm hẹn nội khu, giờ gặp (`proposed_time`) và ghi chú. |
 | **`FR-06`** | Vòng đời giao dịch | Sinh viên, Hệ thống | Tách phiên đang diễn ra và lịch sử; phân trang 6 phiên đang diễn ra hoặc 8 mục lịch sử mỗi trang. Người đăng có thể đề xuất đổi giá trong phiên đang diễn ra; người nhận phải xác nhận trước khi hoàn tất, giá giao dịch lấy theo mức đã thống nhất và đồ tặng luôn 0đ. Xác nhận giao nhận hoàn tất, chủ động hủy hẹn, hoặc tự động thu hồi khóa giữ chỗ khi quá hạn (`Auto-Release`). |
 | **`FR-07`** | Điểm tín nhiệm | Hệ thống, `Admin` | Điểm được giới hạn `0–200`; Admin cộng/trừ tối đa `100` điểm mỗi lần. Khi điểm `< 50`, tài khoản bị cấm 7 ngày; lần truy cập tiếp theo sau khi hết hạn sẽ tự mở lại. Nếu điểm vẫn `< 50`, quyền đặt giữ chỗ tiếp tục bị khóa. |
 | **`FR-08`** | Tin nhắn giao dịch | Hai sinh viên tham gia | Hai sinh viên trao đổi trong chat gắn với phiên giữ chỗ; chỉ hai người tham gia được đọc/gửi tin. Tin chưa đọc được đếm riêng cho người nhận và tự xóa bộ đếm khi mở chat. Admin và Manager không truy cập nội dung chat. |
-| **`FR-09`** | Chatbot & Hộp thư hỗ trợ | Sinh viên, `Admin`, `Manager` được cấp quyền | Sinh viên chat cùng Bot và nhân viên hỗ trợ trong một luồng; menu Tin nhắn hiển thị tổng chưa đọc tối đa `9+` theo role. Có thể sao chép, trả lời bằng trích dẫn và xóa mềm tin nhắn do chính mình gửi; tin nhắn Bot không thể bị xóa. |
+| **`FR-09`** | Chatbot & Hộp thư hỗ trợ | Sinh viên, `Admin`, `Manager` active | Sinh viên chat cùng Bot và nhân viên hỗ trợ trong một luồng; mọi Admin/Manager active cùng xem và xử lý một hàng đợi, trạng thái đọc/đã xử lý đồng bộ. Menu Tin nhắn hiển thị tổng chưa đọc tối đa `9+` theo role. Có thể sao chép, trả lời bằng trích dẫn và xóa mềm tin nhắn do chính mình gửi; tin nhắn Bot không thể bị xóa. |
+| **`FR-10`** | Thông báo trong ứng dụng | Sinh viên, `Admin`, `Manager` | Chuông thông báo realtime cho duyệt/từ chối/ẩn bài, giữ chỗ, đổi lịch, phản hồi hỗ trợ, tin nhắn giao dịch và báo cáo mới; có thể đánh dấu đã đọc. Không dùng SMS/email hay dịch vụ trả phí. |
+| **`FR-11`** | Báo cáo bài đăng | Sinh viên, `Admin`, `Manager` | Sinh viên gửi lý do và ghi chú ngắn từ trang vật phẩm; Admin/Manager cùng xử lý hoặc bỏ qua báo cáo trong dashboard. |
+| **`FR-12`** | Tóm tắt giao dịch | Hai sinh viên tham gia | Thẻ giao dịch hiển thị giá đã chốt, điểm/giờ hẹn và trạng thái xác nhận nhận/bàn giao của hai bên. |
 
 ---
 
@@ -207,7 +210,7 @@ firebase deploy --only firestore:rules
 
 > **💡 Quyền Quản trị viên (`Admin`):** Hệ thống nhận diện `Admin` qua Custom Claim `role == 'admin'`, trường `users/{uid}.role == 'admin'` trên Firestore, hoặc email quản trị khởi tạo `viducthanhdat3@gmail.com`.
 
-> **Phân quyền tài khoản:** Admin và Manager vào được Dashboard; không role staff nào có chức năng tạo tài khoản, xóa tài khoản hoặc dùng danh sách đen. Chỉ Sinh viên có mục “Đồ của tôi” và “Lịch hẹn & Giao dịch”; Admin và Manager không có giao dịch trong Dashboard. Manager chỉ xem/chỉnh hồ sơ và trạng thái Sinh viên, không đổi role hoặc điều chỉnh điểm. Admin đổi role, cấm Sinh viên 7 ngày hoặc cấm vĩnh viễn, và điều chỉnh điểm trong biên độ `±100` (`0–200` tổng điểm). Cấm 7 ngày được tự mở lại khi người dùng truy cập sau thời hạn. Manager chỉ xử lý chat hỗ trợ khi Admin cấp quyền riêng; chat giao dịch chỉ hai Sinh viên tham gia được đọc và gửi, Admin và Manager đều không thể xem nội dung.
+> **Phân quyền tài khoản:** Admin và Manager vào được Dashboard; không role staff nào có chức năng tạo tài khoản, xóa tài khoản hoặc dùng danh sách đen. Chỉ Sinh viên có mục “Đồ của tôi” và “Lịch hẹn & Giao dịch”; Admin và Manager không có giao dịch trong Dashboard. Manager chỉ xem/chỉnh hồ sơ và trạng thái Sinh viên, không đổi role hoặc điều chỉnh điểm. Admin đổi role, cấm Sinh viên 7 ngày hoặc cấm vĩnh viễn, và điều chỉnh điểm trong biên độ `±100` (`0–200` tổng điểm). Cấm 7 ngày được tự mở lại khi người dùng truy cập sau thời hạn. Admin và mọi Manager active cùng xem, tìm kiếm và xử lý hộp thư hỗ trợ; khi một staff đọc hoặc trả lời, trạng thái chưa đọc/đã xử lý đồng bộ cho staff còn lại. Chat giao dịch chỉ hai Sinh viên tham gia được đọc và gửi, Admin và Manager đều không thể xem nội dung.
 >
 > Sau khi thay đổi quyền, triển khai cả Functions và Firestore Rules: `firebase deploy --only functions,firestore:rules`.
 
@@ -224,7 +227,6 @@ firebase deploy --only firestore:rules
 ## 📄 9. Tài liệu Đặc tả Liên quan
 
 - 📘 **[SRS_UniExchange.md](./SRS_UniExchange.md):** Đặc tả yêu cầu phần mềm chi tiết (`FR-01` → `FR-07`, `NFR-01` → `NFR-03`, sơ đồ trình tự & ma trận truy vết WBS).
-- 🧪 **[TEST_CASES.csv](./TEST_CASES.csv):** Ma trận 89 test case theo role Sinh viên, Manager và Admin; các cột kết quả thực tế, trạng thái và liên kết để trống cho quá trình kiểm thử.
 - 🛡️ **[security_spec.md](./security_spec.md) & [firestore.rules](./firestore.rules):** Đặc tả bất biến bảo mật và mã nguồn quy tắc phân quyền Cloud Firestore v2.
 - 🗂️ **[firebase-blueprint.json](./firebase-blueprint.json) & [firestore.indexes.json](./firestore.indexes.json):** Cấu trúc thực thể JSON Schema và bộ chỉ mục kết hợp Cloud Firestore.
 - 🗄️ **Dac_Ta_CSDL.docx & erd_system.drawio:** Tài liệu đặc tả CSDL và sơ đồ ERD.

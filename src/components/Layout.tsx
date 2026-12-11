@@ -12,6 +12,7 @@ import {
   Menu,
   Award,
   MessageCircle,
+  Heart,
   CheckCircle2
 } from 'lucide-react';
 import { cn, logFirestoreError, OperationType } from '../lib/utils';
@@ -19,6 +20,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { hasActiveManagerAccess, hasSupportChatAccess, ROLE_SHORT_LABELS } from '../types/schema';
 import { LoginModal } from './LoginModal';
 import { ProfileModal } from './ProfileModal';
+import { NotificationsBell } from './NotificationsBell';
 
 interface SidebarItemProps {
   icon: React.ElementType;
@@ -187,6 +189,7 @@ export const Layout: React.FC<{
     { id: 'messages', label: 'Tin nhắn', icon: MessageCircle },
     ...(profile?.role === 'student'
       ? [
+          { id: 'saved-items', label: 'Yêu thích', icon: Heart },
           { id: 'my-items', label: 'Đồ của tôi', icon: LayoutDashboard },
           { id: 'my-holds', label: 'Lịch hẹn & Giao dịch', icon: History },
         ]
@@ -426,18 +429,18 @@ export const Layout: React.FC<{
       <ProfileModal isOpen={isProfileModalOpen} onClose={() => setIsProfileModalOpen(false)} />
 
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0">
-          <div className="flex items-center gap-4">
+        <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-3 sm:px-6 shrink-0">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-4">
             <button
               onClick={() => setIsSidebarOpen(true)}
               className="p-2 -ml-2 text-slate-600 lg:hidden hover:bg-slate-100 rounded-lg"
             >
               <Menu size={20} />
             </button>
-            <div className="flex items-center gap-2 text-sm text-slate-500 font-medium">
-              <span>UniExchange</span>
-              <span className="text-slate-300">/</span>
-              <span className="text-slate-900 font-semibold">
+            <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-slate-500 sm:text-sm">
+              <span className="hidden sm:inline">UniExchange</span>
+              <span className="hidden text-slate-300 sm:inline">/</span>
+              <span className="truncate text-slate-900 font-semibold sm:max-w-none">
                 {activeTab === 'post'
                   ? 'Đăng tin vật phẩm'
                   : navigation.find((n) => n.id === activeTab)?.label}
@@ -446,13 +449,16 @@ export const Layout: React.FC<{
           </div>
 
           <div className="flex items-center gap-3">
+            {user && profile?.status === 'active' && (
+              <NotificationsBell userId={user.uid} profile={profile} setActiveTab={setActiveTab} />
+            )}
             {user && profile?.role === 'student' && activeTab !== 'post' && (
               <button
                 onClick={() => setActiveTab('post')}
-                className="flex items-center gap-2 bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-slate-800 transition-all shadow-md shadow-slate-100"
+                className="flex shrink-0 items-center gap-2 bg-slate-900 text-white px-3 sm:px-4 py-2 rounded-lg text-sm font-semibold hover:bg-slate-800 transition-all shadow-md shadow-slate-100"
               >
                 <PlusCircle size={18} />
-                Đăng tin mới
+                <span className="hidden sm:inline">Đăng tin mới</span>
               </button>
             )}
           </div>

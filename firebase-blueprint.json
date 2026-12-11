@@ -36,6 +36,59 @@
       },
       "required": ["score_change", "balance_after", "event_type", "description", "created_at"]
     },
+    "FavoriteItem": {
+      "title": "FavoriteItem",
+      "description": "Tham chiếu vật phẩm trong danh sách yêu thích riêng của sinh viên; không tạo giao dịch hoặc giữ chỗ.",
+      "type": "object",
+      "properties": {
+        "item_id": { "type": "string" },
+        "item_title": { "type": "string", "maxLength": 100 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["item_id", "item_title", "created_at"]
+    },
+    "ItemReport": {
+      "title": "ItemReport",
+      "description": "Báo cáo bài đăng do sinh viên gửi và Admin/Manager xử lý.",
+      "type": "object",
+      "properties": {
+        "item_id": { "type": "string" },
+        "item_title": { "type": "string", "maxLength": 100 },
+        "reporter_uid": { "type": "string" },
+        "reporter_name": { "type": "string", "maxLength": 100 },
+        "reason": { "type": "string", "enum": ["incorrect_info", "spam", "prohibited", "suspicious", "other"] },
+        "details": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "resolved_by_uid": { "type": ["string", "null"] },
+        "resolution_note": { "type": "string", "maxLength": 500 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["item_id", "item_title", "reporter_uid", "reporter_name", "reason", "details", "status", "resolved_by_uid", "resolution_note", "created_at", "updated_at"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Thông báo nội bộ, chỉ hiển thị trong ứng dụng và có trạng thái đã đọc.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "item_approved", "item_rejected", "item_hidden", "hold_created",
+            "meetup_confirmed", "meetup_rescheduled", "support_reply",
+            "transaction_message", "new_report"
+          ]
+        },
+        "title": { "type": "string", "maxLength": 150 },
+        "message": { "type": "string", "maxLength": 500 },
+        "actor_uid": { "type": "string" },
+        "resource_id": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "is_read": { "type": "boolean" },
+        "read_at": { "type": ["string", "null"], "format": "date-time" }
+      },
+      "required": ["type", "title", "message", "actor_uid", "resource_id", "created_at", "is_read"]
+    },
     "Category": {
       "title": "Category",
       "description": "Danh mục vật phẩm học tập.",
@@ -202,11 +255,15 @@
   "firestore": {
     "/users/{userId}": { "schema": "User", "description": "Hồ sơ sinh viên và quản trị viên." },
     "/users/{userId}/trust_history/{logId}": { "schema": "TrustHistory", "description": "Sổ cái lịch sử điểm tín nhiệm bất biến." },
+    "/users/{userId}/favorites/{itemId}": { "schema": "FavoriteItem", "description": "Danh sách vật phẩm yêu thích riêng của từng sinh viên." },
+    "/users/{userId}/notifications/{notificationId}": { "schema": "Notification", "description": "Thông báo nội bộ riêng của người dùng, đồng bộ đã đọc." },
+    "/staff_notifications/{notificationId}": { "schema": "Notification", "description": "Thông báo chung cho Admin/Manager, ví dụ báo cáo mới." },
     "/categories/{categoryId}": { "schema": "Category", "description": "Danh mục phân loại học liệu." },
     "/subjects/{subjectId}": { "schema": "Subject", "description": "Danh mục môn học đào tạo." },
     "/meetup_locations/{locationId}": { "schema": "MeetupLocation", "description": "Điểm hẹn an toàn trong trường." },
     "/items/{itemId}": { "schema": "Item", "description": "Danh sách giáo trình và thiết bị cũ." },
     "/items/{itemId}/moderation_logs/{modLogId}": { "schema": "ModerationLog", "description": "Nhật ký kiểm duyệt của Admin." },
+    "/item_reports/{reportId}": { "schema": "ItemReport", "description": "Hàng đợi báo cáo bài đăng dành cho Admin/Manager." },
     "/holds/{holdId}": { "schema": "Hold", "description": "Phiên đặt giữ chỗ 24–48 giờ." },
     "/meetups/{meetupId}": { "schema": "Meetup", "description": "Lịch hẹn gặp mặt nội khu." },
     "/transactions/{txId}": { "schema": "Transaction", "description": "Biên bản giao dịch trao đổi." },
