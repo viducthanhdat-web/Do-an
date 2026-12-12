@@ -17,6 +17,7 @@ import { httpsCallable } from 'firebase/functions';
 import { db, functions } from './firebase';
 import {
   HoldDoc,
+  ItemReportReason,
   isRootBootstrapAdminEmail,
   normalizePhoneNumber,
   toDateSafe,
@@ -214,6 +215,16 @@ export async function createHoldWithTransaction(
       updated_at: nowServer,
     });
 
+    tx.set(doc(db, 'users', sellerId, 'notifications', newHoldRef.id), {
+      type: 'hold_created',
+      title: 'Có người đặt giữ chỗ',
+      message: `${reqData.full_name || requester.full_name} đã đặt "${itemData.title}".`,
+      actor_uid: requester.uid,
+      resource_id: newHoldRef.id,
+      created_at: nowServer,
+      is_read: false,
+    });
+
     tx.set(newMeetupRef, {
       hold_id: newHoldRef.id,
       item_id: itemId,
@@ -249,6 +260,7 @@ export async function confirmHoldMeetupWithTransaction(
   const holdRef = doc(db, 'holds', hold.id);
   const meetupId = hold.meetup_summary?.meetup_id || hold.id;
   const meetupRef = doc(db, 'meetups', meetupId);
+  const notificationRef = doc(collection(db, 'users', hold.requester_id, 'notifications'));
 
   await runTransaction(db, async (tx) => {
     const [holdSnap, meetupSnap] = await Promise.all([tx.get(holdRef), tx.get(meetupRef)]);
@@ -272,6 +284,15 @@ export async function confirmHoldMeetupWithTransaction(
         status: 'confirmed',
       },
       updated_at: nowServer,
+    });
+    tx.set(notificationRef, {
+      type: 'meetup_confirmed',
+      title: 'Lịch hẹn đã được chốt',
+      message: `Người đăng đã xác nhận lịch hẹn cho "${holdData.item_title}".`,
+      actor_uid: actorUid,
+      resource_id: hold.id,
+      created_at: nowServer,
+      is_read: false,
     });
 
     if (meetupSnap.exists()) {
@@ -302,6 +323,8 @@ export async function rescheduleHoldMeetupWithTransaction(params: {
   const holdRef = doc(db, 'holds', hold.id);
   const meetupId = hold.meetup_summary?.meetup_id || hold.id;
   const meetupRef = doc(db, 'meetups', meetupId);
+  const recipientUid = actorUid === hold.seller_id ? hold.requester_id : hold.seller_id;
+  const notificationRef = doc(collection(db, 'users', recipientUid, 'notifications'));
 
   await runTransaction(db, async (tx) => {
     const [holdSnap, meetupSnap] = await Promise.all([tx.get(holdRef), tx.get(meetupRef)]);
@@ -342,6 +365,15 @@ export async function rescheduleHoldMeetupWithTransaction(params: {
         note: cleanNote,
       },
       updated_at: nowServer,
+    });
+    tx.set(notificationRef, {
+      type: 'meetup_rescheduled',
+      title: 'Lịch hẹn đã được thay đổi',
+      message: `${holdData.requester_id === actorUid ? 'Người nhận' : 'Người đăng'} đã đổi thời gian hoặc điểm hẹn cho "${holdData.item_title}".`,
+      actor_uid: actorUid,
+      resource_id: hold.id,
+      created_at: nowServer,
+      is_read: false,
     });
 
     if (meetupSnap.exists()) {
@@ -778,6 +810,10 @@ export async function moderateItemWithBatch(
       throw new Error('Bài đăng không còn tồn tại trên hệ thống.');
     }
     const itemData = itemSnap.data();
+    const sellerId = itemData.seller_id || itemData.sellerId;
+    if (typeof sellerId !== 'string' || !sellerId) {
+      throw new Error('Bài đăng không có thông tin người đăng hợp lệ.');
+    }
     if (itemData.item_status === 'held' || itemData.item_status === 'completed') {
       throw new Error(
         'Không thể thay đổi kiểm duyệt khi vật phẩm đang được sinh viên giữ chỗ hoặc đã trao đổi hoàn tất.'
@@ -811,6 +847,79 @@ export async function moderateItemWithBatch(
       action,
       reason: cleanReason,
       created_at: nowServer,
+    });
+
+    const notificationType =
+      action === 'approve' ? 'item_approved' : action === 'reject' ? 'item_rejected' : 'item_hidden';
+    const notificationMessage =
+      action === 'approve'
+        ? `Bài đăng "${itemData.title}" đã được duyệt và công khai.`
+        : action === 'reject'
+          ? `Bài đăng "${itemData.title}" đã bị từ chối.${cleanReason ? ` Lý do: ${cleanReason}` : ''}`
+          : `Bài đăng "${itemData.title}" đã bị ẩn.${cleanReason ? ` Lý do: ${cleanReason}` : ''}`;
+    tx.set(doc(db, 'users', sellerId, 'notifications', logRef.id), {
+      type: notificationType,
+      title: action === 'approve' ? 'Bài đăng đã được duyệt' : action === 'reject' ? 'Bài đăng bị từ chối' : 'Bài đăng đã bị ẩn',
+      message: notificationMessage.slice(0, 500),
+      actor_uid: adminUid,
+      resource_id: itemId,
+      created_at: nowServer,
+      is_read: false,
+    });
+  });
+}
+
+export async function reportItem(
+  itemId: string,
+  reporter: UserProfile,
+  reason: ItemReportReason,
+  details: string
+): Promise<void> {
+  if (reporter.role !== 'student' || reporter.status !== 'active') {
+    throw new Error('Chỉ sinh viên đang hoạt động mới có thể báo cáo bài đăng.');
+  }
+  const cleanDetails = details.trim().slice(0, 500);
+  const reportRef = doc(db, 'item_reports', `${itemId}_${reporter.uid}`);
+  const staffNotificationRef = doc(db, 'staff_notifications', reportRef.id);
+  const itemRef = doc(db, 'items', itemId);
+
+  await runTransaction(db, async (tx) => {
+    const [itemSnap, reportSnap] = await Promise.all([tx.get(itemRef), tx.get(reportRef)]);
+    if (!itemSnap.exists()) {
+      throw new Error('Bài đăng không còn tồn tại.');
+    }
+    if (itemSnap.data().seller_id === reporter.uid) {
+      throw new Error('Bạn không thể báo cáo bài đăng của chính mình.');
+    }
+    if (itemSnap.data().moderation_status !== 'approved' || itemSnap.data().item_status === 'hidden') {
+      throw new Error('Chỉ có thể báo cáo bài đăng đang công khai.');
+    }
+    if (reportSnap.exists()) {
+      throw new Error('Bạn đã gửi báo cáo cho bài đăng này. Admin/Manager đang xử lý.');
+    }
+
+    const nowServer = serverTimestamp();
+    tx.set(reportRef, {
+      item_id: itemId,
+      item_title: itemSnap.data().title,
+      reporter_uid: reporter.uid,
+      reporter_name: reporter.full_name.trim().slice(0, 100) || 'Sinh viên',
+      reason,
+      details: cleanDetails,
+      status: 'open',
+      resolved_by_uid: null,
+      resolution_note: '',
+      created_at: nowServer,
+      updated_at: nowServer,
+    });
+    tx.set(staffNotificationRef, {
+      type: 'new_report',
+      title: 'Báo cáo bài đăng mới',
+      message: `${reporter.full_name.trim() || 'Sinh viên'} đã báo cáo "${itemSnap.data().title}".`,
+      actor_uid: reporter.uid,
+      resource_id: reportRef.id,
+      created_at: nowServer,
+      is_read: false,
     });
   });
 }
@@ -954,70 +1063,6 @@ export async function setUserRoleByAdmin(
     const repairPatch: Record<string, unknown> = {
       role,
       can_manage_support_chats: false,
-      updated_at: nowServer,
-    };
-
-    if (typeof raw.student_id_code !== 'string') {
-      repairPatch.student_id_code =
-        targetEmail.split('@')[0]?.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12) || 'SV00000';
-    }
-    if (typeof raw.full_name !== 'string' || !raw.full_name.trim()) {
-      repairPatch.full_name = 'Sinh viên';
-    }
-    if (typeof raw.phone_number !== 'string') {
-      repairPatch.phone_number = '';
-    }
-    if (typeof raw.current_trust_score !== 'number') {
-      repairPatch.current_trust_score = 100;
-    }
-    if (typeof raw.status !== 'string') {
-      repairPatch.status = 'active';
-    }
-    if (!raw.created_at) {
-      repairPatch.created_at = nowServer;
-    }
-
-    tx.update(targetRef, repairPatch);
-  });
-}
-
-/**
- * Admin cấp hoặc thu hồi quyền xem & trả lời hộp thư hỗ trợ cho tài khoản Manager.
- * Mặc định Manager không được xem cuộc trò chuyện của người khác để đảm bảo bảo mật.
- */
-export async function setManagerSupportChatPermissionByAdmin(
-  targetUid: string,
-  allowed: boolean,
-  actorUid?: string
-): Promise<void> {
-  const targetRef = doc(db, 'users', targetUid);
-
-  await runTransaction(db, async (tx) => {
-    const targetSnap = await tx.get(targetRef);
-    if (!targetSnap.exists()) {
-      throw new Error('Không tìm thấy hồ sơ người dùng trên Firestore.');
-    }
-
-    const raw = targetSnap.data();
-    const targetEmail = typeof raw.email === 'string' ? raw.email : '';
-    const targetStatus = typeof raw.status === 'string' ? raw.status : 'active';
-
-    if (actorUid && actorUid === targetUid) {
-      throw new Error('Bạn không thể tự thay đổi quyền xem hộp thư hỗ trợ của chính mình.');
-    }
-    if (isRootBootstrapAdminEmail(targetEmail)) {
-      throw new Error('Không thể thay đổi quyền của Admin gốc hệ thống.');
-    }
-    if (raw.role !== 'manager') {
-      throw new Error('Chỉ có thể cấp hoặc thu hồi quyền xem hộp thư hỗ trợ cho tài khoản Manager.');
-    }
-    if (allowed && targetStatus !== 'active') {
-      throw new Error('Tài khoản Manager đang bị tạm khóa nên không thể cấp quyền xem hộp thư hỗ trợ.');
-    }
-
-    const nowServer = serverTimestamp();
-    const repairPatch: Record<string, unknown> = {
-      can_manage_support_chats: allowed,
       updated_at: nowServer,
     };
 

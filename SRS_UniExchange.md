@@ -207,9 +207,15 @@ flowchart LR
 - **Tiền điều kiện:** Chỉ hiển thị các vật phẩm đã được duyệt (`moderation_status == "approved"`) và đang sẵn sàng (`item_status == "available"`).
 - **Chi tiết yêu cầu con:**
   - **`FR-04.1` (Tìm kiếm từ khóa):** Tìm kiếm tức thời không phân biệt hoa thường theo **Tên giáo trình/thiết bị** hoặc **Tên/Mã môn học** (VD: `INT1340`, `Giải tích 1`).
-  - **`FR-04.2` (Lọc theo Danh mục & Tình trạng):** Bộ lọc kết hợp theo loại vật phẩm (`category_id`) và mức độ mới (`condition_level`).
-  - **`FR-04.3` (Lọc nhanh Đồ miễn phí 0 đồng):** Cung cấp bộ lọc chuyên biệt **"Tặng miễn phí (0 đồng)"** giúp sinh viên lọc ngay toàn bộ học liệu được khóa trên trao tặng (`item_type == "gift"` / `price == 0`).
+  - **`FR-04.2` (Bộ lọc & Sắp xếp):** Bộ lọc kết hợp theo danh mục, hình thức tặng/bán và mức độ mới; danh sách sắp xếp được theo mới nhất hoặc giá tăng/giảm trong giao diện thu gọn.
+  - **`FR-04.3` (Lọc hình thức):** Cho phép lọc đồ tặng miễn phí (`item_type == "gift"` / `price == 0`) hoặc đồ có giá; bộ lọc được gom trong một bảng gọn để không làm rối thanh tìm kiếm.
   - **`FR-04.4` (Đồng bộ hiển thị Realtime):** Ngay khi một món đồ được người khác bấm giữ chỗ thành công, món đồ đó lập tức ẩn khỏi danh sách tìm kiếm hoặc đổi nhãn trạng thái theo thời gian thực.
+  - **`FR-04.5` (Yêu thích vật phẩm):** Sinh viên đã đăng nhập có thể thêm/bỏ vật phẩm vào danh sách cá nhân `users/{uid}/favorites`; danh sách hiển thị tình trạng hiện tại của vật phẩm. Yêu thích không thông báo người đăng, không giữ chỗ và không tạo giao dịch.
+
+#### `FR-10`–`FR-12`: Thông báo, Báo cáo & Tóm tắt giao dịch
+- **`FR-10` (Thông báo trong ứng dụng):** Hiển thị chuông thông báo realtime cho trạng thái duyệt bài, giữ chỗ mới, thay đổi lịch hẹn, phản hồi hỗ trợ/tin nhắn giao dịch và báo cáo mới. Thông báo được lưu trong Firestore, có thể đánh dấu đã đọc và không gửi SMS/email.
+- **`FR-11` (Báo cáo bài đăng):** Sinh viên đang hoạt động có thể báo cáo bài công khai bằng một lý do định sẵn và ghi chú tối đa 500 ký tự; mỗi sinh viên chỉ tạo một báo cáo cho mỗi bài. Admin/Manager xem hàng đợi chung và đánh dấu đã xử lý hoặc bỏ qua.
+- **`FR-12` (Tóm tắt giao dịch):** Mỗi thẻ giữ chỗ/lịch sử hiển thị giá đã chốt, thời gian/điểm hẹn và trạng thái xác nhận nhận đồ của Người nhận cùng trạng thái bàn giao của Người đăng.
 
 ---
 

@@ -10,11 +10,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { formatDistanceToNow } from 'date-fns';
+import { vi } from 'date-fns/locale';
 import { useAuth } from '../lib/FirebaseProvider';
 import {
   adjustTrustScoreByAdmin,
   moderateItemWithBatch,
-  setManagerSupportChatPermissionByAdmin,
   setStudentAccountStatusByManager,
   setUserAccountStatusByAdmin,
   setUserRoleByAdmin,
@@ -29,6 +30,8 @@ import {
   hasSupportChatAccess,
   isRootBootstrapAdminEmail,
   ItemDoc,
+  ItemReportDoc,
+  ItemReportReason,
   MeetupLocationDoc,
   normalizeItemDoc,
   normalizePhoneNumber,
@@ -59,6 +62,7 @@ import {
   Users,
   Search,
   Save,
+  Flag,
 } from 'lucide-react';
 import { cn, formatUserError, logFirestoreError, OperationType, toSlugVi } from '../lib/utils';
 import { Messages } from './Messages';
@@ -69,6 +73,14 @@ const USER_STATUS_LABELS: Record<UserStatus, string> = {
   active: 'Đang hoạt động',
   suspended: 'Cấm 7 ngày',
   banned: 'Cấm vĩnh viễn',
+};
+
+const ITEM_REPORT_REASON_LABELS: Record<ItemReportReason, string> = {
+  incorrect_info: 'Thông tin sai lệch',
+  spam: 'Spam / quảng cáo',
+  prohibited: 'Vật phẩm không phù hợp',
+  suspicious: 'Nghi ngờ lừa đảo',
+  other: 'Lý do khác',
 };
 
 function formatAccountActionError(error: unknown, fallback: string): string {
@@ -87,10 +99,12 @@ function formatAccountActionError(error: unknown, fallback: string): string {
 export const AdminDashboard: React.FC = () => {
   const { user, profile } = useAuth();
   const [subTab, setSubTab] = useState<
-    'moderation' | 'catalog' | 'support' | 'users'
+    'moderation' | 'reports' | 'catalog' | 'support' | 'users'
   >('moderation');
   const [moderationView, setModerationView] = useState<'pending' | 'history'>('pending');
+  const [reportView, setReportView] = useState<'open' | 'closed'>('open');
   const [items, setItems] = useState<ItemDoc[]>([]);
+  const [reports, setReports] = useState<ItemReportDoc[]>([]);
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
   const [subjects, setSubjects] = useState<SubjectDoc[]>([]);
   const [locations, setLocations] = useState<MeetupLocationDoc[]>([]);
@@ -119,6 +133,13 @@ export const AdminDashboard: React.FC = () => {
   const reviewedItems = items.filter((item) => item.moderation_status !== 'pending');
   const moderationItems = moderationView === 'pending' ? pendingItems : reviewedItems;
   const moderationPagination = usePagination(moderationItems, 6);
+  const openReports = reports
+    .filter((report) => report.status === 'open')
+    .sort((a, b) => toDateSafe(b.created_at).getTime() - toDateSafe(a.created_at).getTime());
+  const closedReports = reports
+    .filter((report) => report.status !== 'open')
+    .sort((a, b) => toDateSafe(b.updated_at).getTime() - toDateSafe(a.updated_at).getTime());
+  const reportPagination = usePagination(reportView === 'open' ? openReports : closedReports, 6);
 
   const isAdmin = Boolean(profile && profile.role === 'admin' && profile.status === 'active');
   const isManager = hasActiveManagerAccess(profile);
@@ -218,6 +239,22 @@ export const AdminDashboard: React.FC = () => {
       }
     );
 
+    const unsubReports = onSnapshot(
+      collection(db, 'item_reports'),
+      (snap) => {
+        setReports(
+          snap.docs.map((reportDoc) => ({
+            id: reportDoc.id,
+            ...(reportDoc.data() as Omit<ItemReportDoc, 'id'>),
+          }))
+        );
+      },
+      (err) => {
+        logFirestoreError(err, OperationType.LIST, 'item_reports');
+        setErrorMsg(formatUserError(err, 'Không thể tải hàng đợi báo cáo bài đăng.'));
+      }
+    );
+
     let unsubSupport: (() => void) | null = null;
     let unsubUsers: (() => void) | null = null;
     if (isAdmin) {
@@ -266,6 +303,7 @@ export const AdminDashboard: React.FC = () => {
       unsubCat();
       unsubSub();
       unsubLoc();
+      unsubReports();
       if (unsubUsers) unsubUsers();
       if (unsubSupport) unsubSupport();
     };
@@ -348,21 +386,6 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const handleToggleSupportAccess = async (target: UserProfile, allowed: boolean) => {
-    if (!user) return;
-    setErrorMsg('');
-    setFeedbackMsg('');
-    setBusyKey(`support-access-${target.uid}`);
-    try {
-      await setManagerSupportChatPermissionByAdmin(target.uid, allowed, user.uid);
-      setFeedbackMsg(`${allowed ? 'Đã cấp' : 'Đã thu hồi'} quyền hộp thư hỗ trợ cho ${target.full_name}.`);
-    } catch (err) {
-      setErrorMsg(formatUserError(err, 'Không thể cập nhật quyền hộp thư hỗ trợ.'));
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   const handleAdjustTrustScore = async (target: UserProfile) => {
     const rawDelta = window.prompt(
       `Nhập số điểm cần cộng hoặc trừ cho ${target.full_name} (số dương để cộng, số âm để trừ; mỗi lần tối đa ±100, tổng điểm từ 0 đến 200):`,
@@ -430,6 +453,30 @@ export const AdminDashboard: React.FC = () => {
       );
     } catch (err: unknown) {
       setErrorMsg(formatUserError(err, 'Không thể xử lý kiểm duyệt bài đăng.'));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUpdateReport = async (
+    report: ItemReportDoc,
+    status: 'resolved' | 'dismissed'
+  ) => {
+    if (!user || report.status !== 'open') return;
+    setErrorMsg('');
+    setFeedbackMsg('');
+    setBusyKey(`report-${report.id}`);
+    try {
+      await updateDoc(doc(db, 'item_reports', report.id), {
+        status,
+        resolved_by_uid: user.uid,
+        resolution_note: '',
+        updated_at: serverTimestamp(),
+      });
+      setFeedbackMsg(status === 'resolved' ? 'Đã đánh dấu báo cáo là đã xử lý.' : 'Đã bỏ qua báo cáo.');
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, `item_reports/${report.id}`);
+      setErrorMsg(formatUserError(err, 'Không thể cập nhật trạng thái báo cáo.'));
     } finally {
       setBusyKey(null);
     }
@@ -518,11 +565,6 @@ export const AdminDashboard: React.FC = () => {
             >
               Chức vụ của bạn: {profile ? ROLE_LABELS[profile.role] : ''}
             </span>
-            {isManager && canManageSupport && (
-              <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 inline-flex items-center gap-1">
-                <Headset size={13} /> Đã được Admin cấp quyền Hộp thư Hỗ trợ
-              </span>
-            )}
           </div>
           <p className="text-sm text-slate-500 font-medium mt-1">
             {profile ? ROLE_DESCRIPTIONS[profile.role] : ''}
@@ -555,6 +597,16 @@ export const AdminDashboard: React.FC = () => {
           )}
         >
           Duyệt bài đăng ({pendingItems.length} chờ duyệt)
+        </button>
+        <button
+          onClick={() => setSubTab('reports')}
+          className={cn(
+            'px-5 py-2.5 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5',
+            subTab === 'reports' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+          )}
+        >
+          <Flag size={14} />
+          Báo cáo ({openReports.length})
         </button>
         <button
           onClick={() => setSubTab('catalog')}
@@ -721,6 +773,113 @@ export const AdminDashboard: React.FC = () => {
             pageSize={6}
           />
         </div>
+      )}
+
+      {subTab === 'reports' && (
+        <section className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="text-xl font-black text-slate-900">Báo cáo bài đăng</h3>
+              <p className="mt-1 text-sm text-slate-500">
+                Báo cáo được gửi bởi sinh viên; Admin và Manager cùng xem, xử lý hoặc bỏ qua.
+              </p>
+            </div>
+            <div className="inline-flex w-fit rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setReportView('open');
+                  reportPagination.setCurrentPage(1);
+                }}
+                aria-pressed={reportView === 'open'}
+                className={cn(
+                  'rounded-lg px-3 py-2 text-xs font-bold transition',
+                  reportView === 'open' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                )}
+              >
+                Chờ xử lý ({openReports.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReportView('closed');
+                  reportPagination.setCurrentPage(1);
+                }}
+                aria-pressed={reportView === 'closed'}
+                className={cn(
+                  'rounded-lg px-3 py-2 text-xs font-bold transition',
+                  reportView === 'closed' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                )}
+              >
+                Đã xử lý ({closedReports.length})
+              </button>
+            </div>
+          </div>
+
+          {reportPagination.pageItems.length > 0 ? (
+            <div className="space-y-3">
+              {reportPagination.pageItems.map((report) => (
+                <article key={report.id} className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={cn(
+                          'rounded-full px-2.5 py-1 text-[10px] font-black uppercase',
+                          report.status === 'open'
+                            ? 'bg-amber-100 text-amber-800'
+                            : report.status === 'resolved'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-100 text-slate-600'
+                        )}>
+                          {report.status === 'open' ? 'Chờ xử lý' : report.status === 'resolved' ? 'Đã xử lý' : 'Đã bỏ qua'}
+                        </span>
+                        <span className="rounded-full bg-rose-50 px-2.5 py-1 text-[10px] font-bold text-rose-700">
+                          {ITEM_REPORT_REASON_LABELS[report.reason]}
+                        </span>
+                        <span className="text-xs text-slate-400">
+                          {formatDistanceToNow(toDateSafe(report.created_at), { addSuffix: true, locale: vi })}
+                        </span>
+                      </div>
+                      <h4 className="font-bold text-slate-900">{report.item_title}</h4>
+                      <p className="text-xs text-slate-500">Người báo cáo: {report.reporter_name}</p>
+                      {report.details && <p className="text-sm leading-relaxed text-slate-700">{report.details}</p>}
+                    </div>
+                    {report.status === 'open' && (
+                      <div className="flex shrink-0 flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={busyKey === `report-${report.id}`}
+                          onClick={() => void handleUpdateReport(report, 'resolved')}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          <CheckCircle2 size={14} /> Đã xử lý
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyKey === `report-${report.id}`}
+                          onClick={() => void handleUpdateReport(report, 'dismissed')}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <XCircle size={14} /> Bỏ qua
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              ))}
+              <Pagination
+                totalItems={(reportView === 'open' ? openReports : closedReports).length}
+                currentPage={reportPagination.currentPage}
+                onPageChange={reportPagination.setCurrentPage}
+                pageSize={6}
+              />
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center text-sm font-medium text-slate-500">
+              {reportView === 'open' ? 'Chưa có báo cáo nào cần xử lý.' : 'Chưa có báo cáo đã xử lý.'}
+            </div>
+          )}
+        </section>
       )}
 
       {/* TAB 2: MASTER DATA (CATEGORIES, SUBJECTS & MEETUP LOCATIONS) */}
@@ -1107,17 +1266,6 @@ export const AdminDashboard: React.FC = () => {
                             <option value="manager">Manager</option>
                             <option value="admin">Admin</option>
                           </select>
-                          {target.role === 'manager' && (
-                            <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(target.can_manage_support_chats)}
-                                disabled={isProtected || busyKey === `support-access-${target.uid}`}
-                                onChange={(e) => handleToggleSupportAccess(target, e.target.checked)}
-                              />
-                              Cho phép xem chat hỗ trợ
-                            </label>
-                          )}
                           {target.role === 'student' && (
                             <button
                               type="button"

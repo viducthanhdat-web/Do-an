@@ -8,6 +8,7 @@ import { MyHolds } from './components/MyHolds';
 import { MyItems } from './components/MyItems';
 import { AdminDashboard } from './components/AdminDashboard';
 import { Messages } from './components/Messages';
+import { SavedItems } from './components/SavedItems';
 import { hasStaffAccess, ItemDoc } from './types/schema';
 import { AnimatePresence } from 'motion/react';
 
@@ -25,7 +26,10 @@ function AppContent() {
       !loading &&
       ((activeTab === 'admin' && !canAccessStaffPanel) ||
         (profile?.role !== 'student' &&
-          (activeTab === 'my-items' || activeTab === 'my-holds' || activeTab === 'post')))
+          (activeTab === 'my-items' ||
+            activeTab === 'my-holds' ||
+            activeTab === 'saved-items' ||
+            activeTab === 'post')))
     ) {
       setActiveTab('marketplace');
     }
@@ -33,7 +37,7 @@ function AppContent() {
 
   const handleSetActiveTab = (tab: string) => {
     if (
-      (tab === 'post' || tab === 'my-items' || tab === 'my-holds') &&
+      (tab === 'post' || tab === 'my-items' || tab === 'my-holds' || tab === 'saved-items') &&
       profile?.role !== 'student'
     ) return;
     if (tab !== 'post' || activeTab !== 'post') {
@@ -100,6 +104,9 @@ function AppContent() {
               handleSetActiveTab('post');
             }}
           />
+        )}
+        {activeTab === 'saved-items' && (
+          <SavedItems key="saved-items" onSelectItem={setSelectedItem} />
         )}
         {activeTab === 'admin' && <AdminDashboard key="admin" />}
       </AnimatePresence>

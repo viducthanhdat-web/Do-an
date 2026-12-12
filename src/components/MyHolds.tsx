@@ -467,16 +467,6 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                               <Phone size={14} /> {partnerPhone}
                             </span>
                           )}
-                          <span className="flex items-center gap-1.5">
-                            <MapPin size={14} className="text-slate-400" />
-                            {hold.meetup_summary?.location_name}
-                          </span>
-                          {hold.meetup_summary?.proposed_time && (
-                            <span className="flex items-center gap-1.5">
-                              <Calendar size={14} className="text-slate-400" />
-                              Hẹn lúc: {format(toDateSafe(hold.meetup_summary.proposed_time), 'HH:mm dd/MM/yyyy')}
-                            </span>
-                          )}
                         </div>
 
                         {hold.meetup_summary?.note && (
@@ -484,6 +474,45 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                             Ghi chú: &ldquo;{hold.meetup_summary.note}&rdquo;
                           </p>
                         )}
+
+                        <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                          <h4 className="mb-2 text-[10px] font-black uppercase tracking-wider text-slate-400">
+                            Tóm tắt giao dịch
+                          </h4>
+                          <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                            <p className="font-semibold text-slate-700">
+                              Giá chốt:{' '}
+                              {typeof hold.item_price === 'number'
+                                ? hold.item_price === 0
+                                  ? 'Tặng miễn phí (0đ)'
+                                  : `${hold.item_price.toLocaleString('vi-VN')}đ`
+                                : 'Chưa ghi nhận'}
+                            </p>
+                            <div className="flex items-start gap-2 text-slate-700">
+                              <MapPin size={14} className="mt-0.5 shrink-0 text-slate-400" />
+                              <span><strong>Điểm hẹn:</strong> {hold.meetup_summary?.location_name || 'Chưa chọn'}</span>
+                            </div>
+                            <div className="flex items-start gap-2 text-slate-700">
+                              <Calendar size={14} className="mt-0.5 shrink-0 text-slate-400" />
+                              <span>
+                                <strong>Thời gian:</strong>{' '}
+                                {hold.meetup_summary?.proposed_time
+                                  ? format(toDateSafe(hold.meetup_summary.proposed_time), 'HH:mm dd/MM/yyyy')
+                                  : 'Chưa thống nhất'}
+                              </span>
+                            </div>
+                            <p className="font-semibold text-slate-700">
+                              Người nhận: {buyerConfirmed ? 'Đã xác nhận nhận đồ' : 'Chưa xác nhận nhận đồ'}
+                            </p>
+                            <p className="font-semibold text-slate-700">
+                              Người đăng: {hold.hold_status === 'converted'
+                                ? 'Đã xác nhận bàn giao'
+                                : buyerConfirmed
+                                  ? 'Chờ xác nhận bàn giao'
+                                  : 'Chưa xác nhận bàn giao'}
+                            </p>
+                          </div>
+                        </div>
                       </div>
                     </div>
 
@@ -786,8 +815,8 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                   <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">Vật phẩm</th>
                   <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">Vai trò</th>
                   <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">Trạng thái</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest text-right">
-                    Thời gian
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">
+                    Tóm tắt giao dịch
                   </th>
                 </tr>
               </thead>
@@ -834,9 +863,32 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                               : 'Người nhận để quá hạn'
                             : 'Đã hủy'}
                         </span>
+                        <p className="mt-2 text-[10px] font-semibold text-slate-500">
+                          Người nhận: {hold.hold_status === 'converted' || hold.meetup_summary?.buyer_confirmed
+                            ? 'Đã xác nhận'
+                            : 'Chưa xác nhận'}
+                        </p>
+                        <p className="text-[10px] font-semibold text-slate-500">
+                          Người đăng: {hold.hold_status === 'converted' ? 'Đã xác nhận bàn giao' : 'Chưa xác nhận bàn giao'}
+                        </p>
                       </td>
-                      <td className="px-6 py-4 text-right text-sm font-bold text-slate-500">
-                        {format(toDateSafe(hold.created_at), 'dd/MM/yyyy HH:mm')}
+                      <td className="px-6 py-4 text-xs text-slate-600">
+                        <p className="font-bold text-slate-800">
+                          {hold.item_price === 0
+                            ? 'Tặng miễn phí (0đ)'
+                            : typeof hold.item_price === 'number'
+                              ? `${hold.item_price.toLocaleString('vi-VN')}đ`
+                              : 'Chưa ghi nhận giá'}
+                        </p>
+                        {hold.meetup_summary?.location_name && (
+                          <p className="mt-1">{hold.meetup_summary.location_name}</p>
+                        )}
+                        {hold.meetup_summary?.proposed_time && (
+                          <p>{format(toDateSafe(hold.meetup_summary.proposed_time), 'HH:mm dd/MM/yyyy')}</p>
+                        )}
+                        <p className="mt-1 text-[10px] text-slate-400">
+                          Đặt {format(toDateSafe(hold.created_at), 'dd/MM/yyyy HH:mm')}
+                        </p>
                       </td>
                     </tr>
                   );

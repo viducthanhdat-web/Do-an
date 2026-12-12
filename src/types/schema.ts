@@ -104,6 +104,51 @@ export interface ModerationLogDoc {
   created_at: any;
 }
 
+export type ItemReportReason =
+  | 'incorrect_info'
+  | 'spam'
+  | 'prohibited'
+  | 'suspicious'
+  | 'other';
+
+export interface ItemReportDoc {
+  id: string;
+  item_id: string;
+  item_title: string;
+  reporter_uid: string;
+  reporter_name: string;
+  reason: ItemReportReason;
+  details: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  resolved_by_uid: string | null;
+  resolution_note: string;
+  created_at: any;
+  updated_at: any;
+}
+
+export type NotificationType =
+  | 'item_approved'
+  | 'item_rejected'
+  | 'item_hidden'
+  | 'hold_created'
+  | 'meetup_confirmed'
+  | 'meetup_rescheduled'
+  | 'support_reply'
+  | 'transaction_message'
+  | 'new_report';
+
+export interface NotificationDoc {
+  id: string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  actor_uid: string;
+  resource_id: string;
+  created_at: any;
+  is_read: boolean;
+  read_at?: any;
+}
+
 export type HoldStatus = 'active' | 'expired' | 'cancelled' | 'converted';
 export type MeetupStatus = 'proposed' | 'confirmed' | 'rescheduled' | 'cancelled' | 'completed';
 export type HoldPriceChangeStatus = 'pending' | 'accepted' | 'rejected';
@@ -259,11 +304,10 @@ export function hasStaffAccess(
 }
 
 export function hasSupportChatAccess(
-  profile?: Pick<UserProfile, 'role' | 'status' | 'can_manage_support_chats'> | null
+  profile?: Pick<UserProfile, 'role' | 'status'> | null
 ): boolean {
   if (!profile || profile.status !== 'active') return false;
-  if (profile.role === 'admin') return true;
-  return profile.role === 'manager' && Boolean(profile.can_manage_support_chats);
+  return profile.role === 'admin' || profile.role === 'manager';
 }
 
 export const ROLE_LABELS: Record<UserRole, string> = {
@@ -280,7 +324,7 @@ export const ROLE_SHORT_LABELS: Record<UserRole, string> = {
 
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'Toàn quyền hệ thống: quản lý tài khoản và role, kiểm duyệt bài, điểm tín nhiệm và toàn bộ hộp thư hỗ trợ.',
-  manager: 'Quản lý nội dung và hồ sơ Sinh viên. Không được đổi role hoặc điều chỉnh điểm. Mặc định KHÔNG xem được cuộc trò chuyện của người khác (chỉ xem khi được Admin cấp quyền).',
+  manager: 'Quản lý nội dung và hồ sơ Sinh viên, đồng thời xử lý hộp thư hỗ trợ cùng Admin. Không được đổi role hoặc điều chỉnh điểm.',
   student: 'Thành viên sàn trao đổi: Đăng chia sẻ học liệu, tìm kiếm, đặt giữ chỗ 24–48h và chỉ xem phòng hỗ trợ cá nhân của chính mình.',
 };
 
@@ -514,6 +558,7 @@ export interface SupportChatDoc {
   last_message_id?: string | null;
   unread_by_staff: number;
   unread_by_student: number;
+  thanks_acknowledged?: boolean;
   created_at: any;
   updated_at: any;
 }
