@@ -19,7 +19,6 @@ import {
   HoldDoc,
   ItemReportReason,
   isRootBootstrapAdminEmail,
-  normalizePhoneNumber,
   toDateSafe,
   TrustEventType,
   UserProfile,
@@ -191,12 +190,10 @@ export async function createHoldWithTransaction(
       seller_id: sellerId,
       seller_summary: {
         full_name: sellerData?.full_name || itemData.seller_summary?.full_name || 'Sinh viên',
-        phone_number: sellerData?.phone_number || '',
       },
       requester_id: requester.uid,
       requester_summary: {
         full_name: reqData.full_name || requester.full_name,
-        phone_number: reqData.phone_number || requester.phone_number || '',
       },
       meetup_summary: {
         meetup_id: newMeetupRef.id,
@@ -993,21 +990,18 @@ export async function reactivateExpiredSuspensionIfNeeded(targetUid: string): Pr
 export async function updateStudentAccountByManager(
   targetUid: string,
   profile: UserProfile,
-  fullName: string,
-  phoneNumber: string
+  fullName: string
 ): Promise<void> {
   if (profile.role !== 'manager' || profile.status !== 'active') {
     throw new Error('Chỉ Manager đang hoạt động mới được quản lý tài khoản Sinh viên.');
   }
   const cleanName = fullName.trim();
-  const cleanPhone = normalizePhoneNumber(phoneNumber);
-  if (!cleanName || cleanName.length > 100 || cleanPhone.length > 30) {
-    throw new Error('Họ tên hoặc số điện thoại không hợp lệ.');
+  if (!cleanName || cleanName.length > 100) {
+    throw new Error('Họ tên không hợp lệ.');
   }
 
   await updateDoc(doc(db, 'users', targetUid), {
     full_name: cleanName,
-    phone_number: cleanPhone,
     updated_at: serverTimestamp(),
   });
 }
@@ -1072,9 +1066,6 @@ export async function setUserRoleByAdmin(
     }
     if (typeof raw.full_name !== 'string' || !raw.full_name.trim()) {
       repairPatch.full_name = 'Sinh viên';
-    }
-    if (typeof raw.phone_number !== 'string') {
-      repairPatch.phone_number = '';
     }
     if (typeof raw.current_trust_score !== 'number') {
       repairPatch.current_trust_score = 100;

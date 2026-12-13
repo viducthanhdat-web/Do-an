@@ -10,7 +10,7 @@
 
 Kiến trúc hệ thống tận dụng hệ sinh thái Serverless của Google Firebase đảm bảo tốc độ phản hồi thời gian thực (Realtime), giao dịch nguyên tử chống tranh chấp (`ACID Transaction` theo mô hình `OPTIMISTIC` OCC) và chi phí đọc/ghi tối ưu:
 
-- **Firebase Authentication:** Định danh sinh viên bằng UID duy nhất, hỗ trợ đăng nhập bằng Email trường (`@*.edu.vn`), Google OAuth và SĐT OTP; phân quyền `student` / `admin` (yêu cầu `email_verified == true` với bootstrap admin).
+- **Firebase Authentication:** Định danh sinh viên bằng UID duy nhất, hỗ trợ đăng nhập bằng Email trường (`@*.edu.vn`) và Google OAuth; phân quyền theo hồ sơ người dùng (yêu cầu `email_verified == true` với bootstrap admin).
 - **Cloud Firestore (`OPTIMISTIC` Native Mode):** Cơ sở dữ liệu NoSQL hướng tài liệu (Document-oriented), kết hợp **9 Root Collections** và **3 Subcollections**, đồng bộ dữ liệu hai chiều tức thời qua `onSnapshot`.
 - **Firebase Cloud Storage:** Lưu trữ tệp ảnh chụp thực tế của giáo trình và thiết bị (`< 5MB`, `image/*`); URL ảnh nhúng trực tiếp vào mảng `image_urls` và `primary_image` của `items`.
 - **Firestore `runTransaction` & Cloud Functions (Gen 2):** Xử lý nghiệp vụ giữ chỗ độc quyền `runTransaction` chống *Race Condition* & *Write Skew* (`NFR-01`), xác thực bàn giao 2 pha (`hold_secrets`), đóng băng tranh chấp (`disputed`) và kiểm soát sổ cái Điểm tín nhiệm bất biến với ID xác định (`FR-07`).
@@ -69,17 +69,16 @@ firestore-root
 | 1 | `student_id_code` | String | Có | — | Mã số sinh viên chính quy (VD: `'B21DCCN001'`). |
 | 2 | `email` | String | Có | — | Email trường cấp (`@*.edu.vn`) hoặc email xác thực. |
 | 3 | `full_name` | String | Có | — | Họ và tên đầy đủ của sinh viên. |
-| 4 | `phone_number` | String | Có | `""` | Số điện thoại liên lạc khi gặp tại điểm hẹn. |
-| 5 | `avatar_url` | String | Không | `""` | Đường dẫn ảnh đại diện. |
-| 6 | `role` | String | Có | `"student"` | Phân quyền: `'student'`, `'admin'`. |
-| 7 | `current_trust_score` | Number (Int) | Có | `100` | Điểm tín nhiệm hiện tại (`0..200`, khởi tạo `100`; Admin điều chỉnh tối đa `±100` mỗi lần; `< 50` kích hoạt cấm 7 ngày). |
-| 8 | `status` | String | Có | `"active"` | Trạng thái tài khoản: `'active'`, `'suspended'` (cấm 7 ngày), `'banned'` (cấm vĩnh viễn). |
-| 9 | `active_holds_count` | Number (Int) | Có | `0` | **Bộ đếm nguyên tử chống Write Skew:** số phiên giữ chỗ đang `active` (`0..3`). |
-| 10 | `hold_locked_until` | Timestamp \| null | Không | `null` | Mốc khóa riêng quyền đặt giữ chỗ; điểm dưới 50 vẫn không được đặt hold kể cả sau khi tài khoản hoạt động lại. |
-| 11 | `suspended_until` | Timestamp \| null | Không | `null` | Mốc hết hạn; ứng dụng tự chuyển tài khoản sang hoạt động khi người dùng truy cập lại sau thời điểm này. |
-| 12 | `last_trust_ref_id` | String \| null | Không | `null` | Con trỏ tham chiếu `holdId` gần nhất để Security Rules đối soát qua `get()`/`getAfter()`. |
-| 13 | `created_at` | Timestamp | Có | `request.time` | Thời điểm tạo tài khoản. |
-| 14 | `updated_at` | Timestamp | Có | `request.time` | Thời điểm cập nhật hồ sơ gần nhất. |
+| 4 | `avatar_url` | String | Không | `""` | Đường dẫn ảnh đại diện. |
+| 5 | `role` | String | Có | `"student"` | Phân quyền: `'student'`, `'manager'`, `'admin'`. |
+| 6 | `current_trust_score` | Number (Int) | Có | `100` | Điểm tín nhiệm hiện tại (`0..200`, khởi tạo `100`; Admin điều chỉnh tối đa `±100` mỗi lần; `< 50` kích hoạt cấm 7 ngày). |
+| 7 | `status` | String | Có | `"active"` | Trạng thái tài khoản: `'active'`, `'suspended'` (cấm 7 ngày), `'banned'` (cấm vĩnh viễn). |
+| 8 | `active_holds_count` | Number (Int) | Có | `0` | **Bộ đếm nguyên tử chống Write Skew:** số phiên giữ chỗ đang `active` (`0..3`). |
+| 9 | `hold_locked_until` | Timestamp \| null | Không | `null` | Mốc khóa riêng quyền đặt giữ chỗ; điểm dưới 50 vẫn không được đặt hold kể cả sau khi tài khoản hoạt động lại. |
+| 10 | `suspended_until` | Timestamp \| null | Không | `null` | Mốc hết hạn; ứng dụng tự chuyển tài khoản sang hoạt động khi người dùng truy cập lại sau thời điểm này. |
+| 11 | `last_trust_ref_id` | String \| null | Không | `null` | Con trỏ tham chiếu `holdId` gần nhất để Security Rules đối soát qua `get()`/`getAfter()`. |
+| 12 | `created_at` | Timestamp | Có | `request.time` | Thời điểm tạo tài khoản. |
+| 13 | `updated_at` | Timestamp | Có | `request.time` | Thời điểm cập nhật hồ sơ gần nhất. |
 
 ### 3.2. Subcollection: `users/{userId}/trust_history`
 - **Document ID (Deterministic Idempotent Key):** `INIT`, `COMPLETE_TX_{holdId}`, `CANCEL_HOLD_{holdId}`, `EXPIRED_HOLD_{holdId}` (hoặc UUID tự sinh cho `NO_SHOW` / `ADMIN_ADJUST` do Admin thực thi). Security Rules cấm ghi đè (`!exists(...)`) để chống cộng/trừ điểm kép khi `runTransaction` retry.
@@ -140,9 +139,9 @@ firestore-root
 | 5 | `price_change` | Map \| null | Không | `null` | Đề xuất mới của `Seller`: `{ proposed_price, status, proposed_by, proposed_at }`; `Requester` chấp nhận hoặc từ chối. Khi chấp nhận, lưu thêm `accepted_at` và cập nhật `item_price`; khi từ chối, lưu `rejected_at` và giữ giá cũ. Áp dụng giá nguyên từ `1..1.000.000.000`; đồ tặng không đổi giá. |
 | 6 | `primary_image` | String | Không | `""` | Ảnh đại diện nhúng để hiển thị thẻ Lịch hẹn. |
 | 7 | `seller_id` | String | Có | — | UID người đăng vật phẩm. |
-| 8 | `seller_summary` | Map | Không | — | Nhúng `{ full_name, phone_number }` để liên lạc hẹn gặp. |
+| 8 | `seller_summary` | Map | Không | — | Nhúng `{ full_name }` để nhận diện người đăng. |
 | 9 | `requester_id` | String | Có | — | UID người đặt giữ chỗ (`requester_id != seller_id`). |
-| 10 | `requester_summary` | Map | Không | — | Nhúng `{ full_name, phone_number }` để `Seller` biết người nhận. |
+| 10 | `requester_summary` | Map | Không | — | Nhúng `{ full_name }` để `Seller` biết người nhận. |
 | 11 | `meetup_summary` | Map | Không | — | Nhúng `{ meetup_id, location_id, location_name, proposed_time, status, buyer_confirmed, note }`. |
 | 12 | `hold_start_time` | Timestamp | Có | `request.time` | Thời điểm đặt giữ chỗ. |
 | 13 | `hold_expires_at` | Timestamp | Có | — | Thời điểm hết hạn (`hold_start_time` + 24h hoặc 48h). |

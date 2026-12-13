@@ -57,7 +57,7 @@
 
 | Khía cạnh Nghiệp vụ | Tham chiếu **Chợ Tốt** | Tham chiếu **Karrot (당근마켓)** | Thiết kế Chuẩn hóa trong **UniExchange** |
 | :--- | :--- | :--- | :--- |
-| **1. Định danh & Chỉ số uy tín** | Xác thực SĐT/tài khoản, đánh giá người bán theo sao và lịch sử giao dịch. | Xác thực vùng sinh sống (*Neighborhood*), chỉ số nhiệt độ uy tín (*Manner Temperature*). | Bắt buộc định danh sinh viên trường, chỉ số `Trust Score` khởi tạo `100` (`0..200`), tự cấm tài khoản 7 ngày khi `< 50` và sổ cái `trust_history` đối soát bất biến. |
+| **1. Định danh & Chỉ số uy tín** | Xác thực tài khoản, đánh giá người bán theo sao và lịch sử giao dịch. | Xác thực vùng sinh sống (*Neighborhood*), chỉ số nhiệt độ uy tín (*Manner Temperature*). | Bắt buộc định danh sinh viên bằng email trường, chỉ số `Trust Score` khởi tạo `100` (`0..200`), tự cấm tài khoản 7 ngày khi `< 50` và sổ cái `trust_history` đối soát bất biến. |
 | **2. Định giá & Thương lượng đồ cũ** | Cho phép trả giá công khai qua chat trước khi chốt đơn. | Đề xuất mức giá trực tiếp trên món đồ kèm mức giá mong muốn (*Price Offer*). | Phân tách rõ **Tặng 0đ** (`gift`, cố định `0đ`) và **Nhượng giá tượng trưng** (`sell`, kèm trường đề xuất **Giá thương lượng `offered_price`** trong biên độ `50%–100%` giá niêm yết và khóa thành `agreed_price` khi chốt lịch). |
 | **3. Kiểm định tình trạng đồ cũ thực tế** | Mô tả hiện trạng cũ/mới, ảnh chụp thực tế, kiểm hàng khi gặp mặt. | Nhấn mạnh mô tả khuyết điểm đồ cũ rõ ràng để tránh hiểu nhầm lúc gặp mặt. | Chuẩn hóa **Checklist tình trạng học liệu/thiết bị** (gáy sách/ghi chú chì đối với sách; pin/nút bấm/phụ kiện đối với thiết bị) ngay khi đăng (`FR-02.2`) và đối chiếu trực tiếp trước khi bàn giao. |
 | **4. Khóa giữ chỗ độc quyền & Chống gom hàng** | Chưa khóa cứng tài nguyên khi nhiều người cùng hỏi mua; dễ trùng đơn. | Trạng thái *Reserved (Đang hẹn)* thủ công bởi người bán trên từng bài đăng. | Khóa giữ chỗ nguyên tử `24–48h` bằng `Firestore runTransaction` (`active_hold_id` + `items.version`) kết hợp hạn mức tối đa **`3` phiên giữ chỗ đồng thời (`active_holds_count <= 3`)** chống *Write Skew* gom đồ 0đ đầu kỳ. |
@@ -169,10 +169,10 @@ flowchart LR
 - **Tiền điều kiện:** Người dùng truy cập ứng dụng và mở màn hình Đăng nhập.
 - **Hậu điều kiện:** Phiên xác thực được khởi tạo hợp lệ; hồ sơ người dùng đồng bộ với `users/{uid}`.
 - **Chi tiết yêu cầu con:**
-  - **`FR-01.1` (Đăng nhập tài khoản sinh viên):** Hỗ trợ đăng nhập bằng Email nhà trường cấp (`@*.edu.vn` qua Email/Password hoặc Google Workspace trường) và xác thực bổ sung.
-  - **`FR-01.2` (Khởi tạo hồ sơ sinh viên):** Lần đầu đăng nhập, hệ thống tự động tạo bản ghi người dùng gồm: Mã số sinh viên (`student_id_code`), Họ tên (`full_name`), Email, SĐT (`phone_number`), vai trò mặc định (`student`), trạng thái `active` và **Điểm tín nhiệm khởi tạo (`current_trust_score`) = `100`**.
+  - **`FR-01.1` (Đăng nhập tài khoản sinh viên):** Hỗ trợ đăng nhập bằng email nhà trường cấp (`@*.edu.vn`) qua Email/Password hoặc Google Workspace trường; không hỗ trợ xác thực bằng số điện thoại.
+  - **`FR-01.2` (Khởi tạo hồ sơ sinh viên):** Lần đầu đăng nhập, hệ thống tự động tạo bản ghi người dùng gồm: Mã số sinh viên (`student_id_code`), Họ tên (`full_name`), Email, vai trò mặc định (`student`), trạng thái `active` và **Điểm tín nhiệm khởi tạo (`current_trust_score`) = `100`**.
   - **`FR-01.3` (Xem thông tin cá nhân & Điểm tín nhiệm):** Hiển thị trực quan Họ tên, Ảnh đại diện, Điểm tín nhiệm hiện tại (`current_trust_score`) ngay trên thanh điều hướng và cho phép xem lịch sử biến động điểm (`trust_history`).
-  - **`FR-01.4` (Bảo vệ phân quyền):** Sinh viên chỉ được sửa thông tin cá nhân (`student_id_code`, `full_name`, `avatar_url`, `phone_number`); tuyệt đối không thể tự sửa `role` hoặc `current_trust_score`.
+  - **`FR-01.4` (Bảo vệ phân quyền):** Sinh viên chỉ được sửa thông tin cá nhân (`student_id_code`, `full_name`, `avatar_url`); tuyệt đối không thể tự sửa `role` hoặc `current_trust_score`.
 
 ---
 
@@ -231,7 +231,7 @@ flowchart LR
 - **Chi tiết yêu cầu con:**
   - **`FR-05.1` (Đặt giữ chỗ 24–48h chống tranh chấp & chống Write Skew):** Khi `Requester` bấm **Đặt giữ chỗ**, hệ thống thực thi trong một `Firestore runTransaction` (OCC, xem `NFR-01`): kiểm tra và tăng `users/{requester_id}.active_holds_count + 1` (ràng buộc `<= 3`), gán `items/{itemId}.active_hold_id = newHoldId`, tăng `items/{itemId}.version + 1`, đồng thời sinh bản ghi mật `hold_secrets/{holdId}` chứa `handover_pin` 6 chữ số.
   - **`FR-05.2` (Thương lượng giá tượng trưng & Chọn Địa điểm/Thời gian hẹn nội khu):** Đối với vật phẩm có phí (`item_type == "sell"`), `Requester` có thể giữ nguyên giá đăng hoặc đề xuất **giá thương lượng (`offered_price`)** trong biên độ `50%–100%` giá niêm yết (với đồ `gift`, giá cố định `0đ`). `Requester` chọn một địa điểm an toàn trong khuôn viên trường (`meetup_locations`), đề xuất **Thời gian hẹn gặp cụ thể (`proposed_time`)** nằm trong khung 24–48h giữ chỗ và ghi chú nhận diện (`note`).
-  - **`FR-05.3` (Chốt lịch hẹn, Khóa giá thỏa thuận & Phối hợp giữa hai bên):** Cả `Requester` và `Seller` theo dõi thông tin lịch hẹn, SĐT liên lạc và đồng hồ đếm ngược thời hạn giữ chỗ. `Seller` bấm **Chốt lịch hẹn** (`status = "confirmed"`) đồng thời khóa mức giá thỏa thuận cuối (`agreed_price`), hoặc hai bên đề xuất dời giờ/đổi điểm hẹn (`rescheduled`) trong thời hạn giữ chỗ. `Requester` xem được `handover_pin` 6 chữ số và checklist kiểm tra đồ cũ trên thẻ giữ chỗ của mình.
+  - **`FR-05.3` (Chốt lịch hẹn, Khóa giá thỏa thuận & Phối hợp giữa hai bên):** Cả `Requester` và `Seller` theo dõi thông tin lịch hẹn và đồng hồ đếm ngược thời hạn giữ chỗ. `Seller` bấm **Chốt lịch hẹn** (`status = "confirmed"`) đồng thời khóa mức giá thỏa thuận cuối (`agreed_price`), hoặc hai bên đề xuất dời giờ/đổi điểm hẹn (`rescheduled`) trong thời hạn giữ chỗ. `Requester` xem được `handover_pin` 6 chữ số và checklist kiểm tra đồ cũ trên thẻ giữ chỗ của mình.
 
 ---
 

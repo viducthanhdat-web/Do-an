@@ -186,7 +186,7 @@ export const Layout: React.FC<{
 
   const navigation = [
     { id: 'marketplace', label: 'Sàn trao đổi', icon: Library },
-    { id: 'messages', label: 'Tin nhắn', icon: MessageCircle },
+    ...(user ? [{ id: 'messages', label: 'Tin nhắn', icon: MessageCircle }] : []),
     ...(profile?.role === 'student'
       ? [
           { id: 'saved-items', label: 'Yêu thích', icon: Heart },

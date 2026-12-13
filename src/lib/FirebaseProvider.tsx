@@ -7,9 +7,7 @@ import {
   signOut,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
-  RecaptchaVerifier,
-  signInWithPhoneNumber,
-  ConfirmationResult,
+  getAdditionalUserInfo,
 } from 'firebase/auth';
 import {
   doc,
@@ -22,7 +20,7 @@ import {
 import { auth, db } from './firebase';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
-  normalizePhoneNumber,
+  isEduVnEmail,
   normalizeUserDoc,
   UserProfile,
 } from '../types/schema';
@@ -36,13 +34,11 @@ interface SignUpPayload {
   password: string;
   fullName: string;
   studentIdCode: string;
-  phoneNumber: string;
 }
 
 interface UpdateProfilePayload {
   full_name: string;
   student_id_code: string;
-  phone_number: string;
 }
 
 interface AuthContextType {
@@ -53,106 +49,101 @@ interface AuthContextType {
   signUpWithEmail: (payload: SignUpPayload) => Promise<void>;
   signInWithEmail: (email: string, pass: string) => Promise<void>;
   updateProfileInfo: (payload: UpdateProfilePayload) => Promise<void>;
-  setupRecaptcha: (containerId: string) => void;
-  clearRecaptcha: () => void;
-  signInWithPhone: (phoneNumber: string) => Promise<ConfirmationResult>;
   logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const SCHOOL_EMAIL_REQUIRED = 'Vui lòng sử dụng email do trường cấp có đuôi .edu.vn để đăng ký.';
 
 export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const pendingSignUpRef = useRef<Omit<SignUpPayload, 'password'> | null>(null);
   const initializingPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
-
-  const clearRecaptcha = () => {
-    if (recaptchaVerifierRef.current) {
-      try {
-        recaptchaVerifierRef.current.clear();
-      } catch {
-
-      }
-      recaptchaVerifierRef.current = null;
-    }
-  };
+  const authStateVersionRef = useRef(0);
 
   const initializeStudentProfile = (firebaseUser: User): Promise<void> => {
     const existingPromise = initializingPromisesRef.current.get(firebaseUser.uid);
     if (existingPromise) return existingPromise;
 
     const initPromise = (async () => {
-      try {
-        const userRef = doc(db, 'users', firebaseUser.uid);
-        const existingSnap = await getDoc(userRef);
-        if (existingSnap.exists()) return;
+      await firebaseUser.getIdToken();
 
-        const pending = pendingSignUpRef.current;
-        if (pending && pending.email.trim().toLowerCase() === (firebaseUser.email || '').toLowerCase()) {
-          pendingSignUpRef.current = null;
-        }
-
-        const email = pending?.email.trim() || firebaseUser.email || '';
-        const isDefaultAdmin =
-          email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL && firebaseUser.emailVerified === true;
-        const autoStudentId =
-          pending?.studentIdCode.trim().toUpperCase() ||
-          email.split('@')[0]?.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12) ||
-          `SV${firebaseUser.uid.slice(0, 6).toUpperCase()}`;
-
-        const nowServer = serverTimestamp();
-        const batch = writeBatch(db);
-        const initLogRef = doc(db, 'users', firebaseUser.uid, 'trust_history', 'INIT');
-
-        batch.set(userRef, {
-          uid: firebaseUser.uid,
-          student_id_code: autoStudentId,
-          email,
-          full_name: pending?.fullName.trim() || firebaseUser.displayName || 'Sinh viên mới',
-          phone_number: normalizePhoneNumber(
-            pending?.phoneNumber.trim() || firebaseUser.phoneNumber || ''
-          ),
-          avatar_url: firebaseUser.photoURL || '',
-          role: isDefaultAdmin ? 'admin' : 'student',
-          current_trust_score: 100,
-          status: 'active',
-          suspended_until: null,
-          hold_locked_until: null,
-          last_trust_ref_id: null,
-          created_at: nowServer,
-          updated_at: nowServer,
-        });
-
-        batch.set(initLogRef, {
-          score_change: 0,
-          balance_after: 100,
-          event_type: 'INIT',
-          reference_id: null,
-          description: 'Khởi tạo tài khoản sinh viên mới với 100 điểm tín nhiệm gốc',
-          created_at: nowServer,
-        });
-
-        await batch.commit();
-      } catch (err) {
-        console.error('Error initializing student profile:', err);
-        setLoading(false);
-      } finally {
-        initializingPromisesRef.current.delete(firebaseUser.uid);
+      const email = (firebaseUser.email || '').trim();
+      const usesEmailProvider = firebaseUser.providerData.some(
+        (provider) => provider.providerId === 'password' || provider.providerId === 'google.com'
+      );
+      if (!email || !usesEmailProvider) {
+        throw new Error(SCHOOL_EMAIL_REQUIRED);
       }
+
+      const userRef = doc(db, 'users', firebaseUser.uid);
+      const existingSnap = await getDoc(userRef);
+      const pending = pendingSignUpRef.current;
+      const hasMatchingPendingSignUp =
+        pending?.email.trim().toLowerCase() === (firebaseUser.email || '').toLowerCase();
+      if (existingSnap.exists()) {
+        if (hasMatchingPendingSignUp) pendingSignUpRef.current = null;
+        return;
+      }
+
+      const isDefaultAdmin =
+        email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL && firebaseUser.emailVerified === true;
+      if (usesEmailProvider && !isEduVnEmail(email) && !isDefaultAdmin) {
+        throw new Error(SCHOOL_EMAIL_REQUIRED);
+      }
+
+      const autoStudentId =
+        pending?.studentIdCode.trim().toUpperCase() ||
+        email.split('@')[0]?.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12) ||
+        `SV${firebaseUser.uid.slice(0, 6).toUpperCase()}`;
+
+      const nowServer = serverTimestamp();
+      const batch = writeBatch(db);
+      const initLogRef = doc(db, 'users', firebaseUser.uid, 'trust_history', 'INIT');
+
+      batch.set(userRef, {
+        uid: firebaseUser.uid,
+        student_id_code: autoStudentId,
+        email,
+        full_name: pending?.fullName.trim() || firebaseUser.displayName || 'Sinh viên mới',
+        avatar_url: firebaseUser.photoURL || '',
+        role: isDefaultAdmin ? 'admin' : 'student',
+        current_trust_score: 100,
+        status: 'active',
+        suspended_until: null,
+        hold_locked_until: null,
+        last_trust_ref_id: null,
+        created_at: nowServer,
+        updated_at: nowServer,
+      });
+
+      batch.set(initLogRef, {
+        score_change: 0,
+        balance_after: 100,
+        event_type: 'INIT',
+        reference_id: null,
+        description: 'Khởi tạo tài khoản sinh viên mới với 100 điểm tín nhiệm gốc',
+        created_at: nowServer,
+      });
+
+      await batch.commit();
+      if (hasMatchingPendingSignUp) pendingSignUpRef.current = null;
     })();
 
     initializingPromisesRef.current.set(firebaseUser.uid, initPromise);
-    return initPromise;
+    return initPromise.finally(() => {
+      initializingPromisesRef.current.delete(firebaseUser.uid);
+    });
   };
 
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      const authStateVersion = ++authStateVersionRef.current;
       if (unsubProfile) {
         unsubProfile();
         unsubProfile = null;
@@ -164,6 +155,36 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setLoading(false);
         return;
       }
+
+      if (
+        !firebaseUser.email ||
+        !firebaseUser.providerData.some(
+          (provider) => provider.providerId === 'password' || provider.providerId === 'google.com'
+        )
+      ) {
+        try {
+          await signOut(auth);
+        } catch (err) {
+          console.error('Error signing out unsupported authentication provider:', err);
+        }
+        setUser(null);
+        setProfile(null);
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      try {
+        await initializeStudentProfile(firebaseUser);
+      } catch (err) {
+        console.error('Error initializing student profile:', err);
+        if (authStateVersion === authStateVersionRef.current) {
+          setProfile(null);
+          setLoading(false);
+        }
+        return;
+      }
+      if (authStateVersion !== authStateVersionRef.current) return;
 
       const userRef = doc(db, 'users', firebaseUser.uid);
       unsubProfile = onSnapshot(
@@ -188,11 +209,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             setProfile(normalizeUserDoc(firebaseUser.uid, snap.data(), firebaseUser));
             setLoading(false);
           } else {
-            await initializeStudentProfile(firebaseUser);
+            setProfile(null);
+            setLoading(false);
           }
         },
         (err) => {
           console.error('Error listening to user profile:', err);
+          setProfile(null);
           setLoading(false);
         }
       );
@@ -202,19 +225,36 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => {
       if (unsubProfile) unsubProfile();
       unsubscribeAuth();
-      clearRecaptcha();
     };
   }, []);
 
-  const setupRecaptcha = (containerId: string) => {
-    clearRecaptcha();
-    const verifier = new RecaptchaVerifier(auth, containerId, { size: 'invisible' });
-    recaptchaVerifierRef.current = verifier;
-  };
-
   const signInWithGoogle = async () => {
     const provider = new GoogleAuthProvider();
-    await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(auth, provider);
+    const isNewUser = getAdditionalUserInfo(result)?.isNewUser === true;
+    const email = result.user.email?.trim().toLowerCase() || '';
+    const isVerifiedBootstrapAdmin =
+      email === BOOTSTRAP_ADMIN_EMAIL && result.user.emailVerified;
+
+    if (isNewUser && !isEduVnEmail(email) && !isVerifiedBootstrapAdmin) {
+      try {
+        await result.user.delete();
+      } catch (error) {
+        await signOut(auth);
+        const detail = error instanceof Error ? ` Chi tiết: ${error.message}` : '';
+        throw new Error(
+          `${SCHOOL_EMAIL_REQUIRED} Không thể xóa tài khoản Google vừa tạo; hãy kiểm tra Firebase Authentication.${detail}`
+        );
+      }
+      throw new Error(SCHOOL_EMAIL_REQUIRED);
+    }
+
+    try {
+      await initializeStudentProfile(result.user);
+    } catch (error) {
+      await signOut(auth);
+      throw error;
+    }
   };
 
   const signUpWithEmail = async ({
@@ -222,21 +262,32 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     password,
     fullName,
     studentIdCode,
-    phoneNumber,
   }: SignUpPayload) => {
-    const normalizedPhone = normalizePhoneNumber(phoneNumber);
+    if (!isEduVnEmail(email)) {
+      throw new Error(SCHOOL_EMAIL_REQUIRED);
+    }
     pendingSignUpRef.current = {
-      email,
+      email: email.trim().toLowerCase(),
       fullName,
       studentIdCode,
-      phoneNumber: normalizedPhone,
     };
     const res = await createUserWithEmailAndPassword(auth, email.trim(), password);
-    await initializeStudentProfile(res.user);
+    try {
+      await initializeStudentProfile(res.user);
+    } catch (error) {
+      await signOut(auth);
+      throw error;
+    }
   };
 
   const signInWithEmail = async (email: string, pass: string) => {
-    await signInWithEmailAndPassword(auth, email, pass);
+    const result = await signInWithEmailAndPassword(auth, email, pass);
+    try {
+      await initializeStudentProfile(result.user);
+    } catch (error) {
+      await signOut(auth);
+      throw error;
+    }
   };
 
   const updateProfileInfo = async (payload: UpdateProfilePayload) => {
@@ -244,14 +295,8 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     await updateDoc(doc(db, 'users', user.uid), {
       full_name: payload.full_name.trim(),
       student_id_code: payload.student_id_code.trim().toUpperCase(),
-      phone_number: normalizePhoneNumber(payload.phone_number),
       updated_at: serverTimestamp(),
     });
-  };
-
-  const signInWithPhone = async (phoneNumber: string) => {
-    if (!recaptchaVerifierRef.current) throw new Error('Recaptcha chưa sẵn sàng. Vui lòng thử lại.');
-    return await signInWithPhoneNumber(auth, phoneNumber, recaptchaVerifierRef.current);
   };
 
   const logout = async () => {
@@ -268,9 +313,6 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         signUpWithEmail,
         signInWithEmail,
         updateProfileInfo,
-        setupRecaptcha,
-        clearRecaptcha,
-        signInWithPhone,
         logout,
       }}
     >

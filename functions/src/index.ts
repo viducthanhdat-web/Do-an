@@ -168,12 +168,10 @@ export const createHoldOrder = onCall(async (request) => {
       seller_id: itemData.seller_id,
       seller_summary: {
         full_name: sellerData.full_name || itemData.seller_summary?.full_name || "Sinh viên",
-        phone_number: sellerData.phone_number || "",
       },
       requester_id: requesterId,
       requester_summary: {
         full_name: requesterData.full_name || "Sinh viên",
-        phone_number: requesterData.phone_number || "",
       },
       meetup_summary: {
         meetup_id: newMeetupRef.id,

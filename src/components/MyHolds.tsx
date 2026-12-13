@@ -28,7 +28,6 @@ import {
   User as UserIcon,
   BookOpen,
   History as HistoryIcon,
-  Phone,
   CheckCircle2,
   XCircle,
   Edit3,
@@ -401,9 +400,6 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
               const partnerName = isBuyer
                 ? hold.seller_summary?.full_name || 'Người đăng'
                 : hold.requester_summary?.full_name || 'Người nhận';
-              const partnerPhone = isBuyer
-                ? hold.seller_summary?.phone_number
-                : hold.requester_summary?.phone_number;
               const meetupBadge = getMeetupStatusLabel(hold.meetup_summary?.status);
               const buyerConfirmed = Boolean(hold.meetup_summary?.buyer_confirmed);
               const priceChangePending = hold.price_change?.status === 'pending';
@@ -462,11 +458,6 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                             <UserIcon size={14} className="text-slate-400" />
                             {isBuyer ? 'Người cho/bán:' : 'Sinh viên nhận:'} <strong>{partnerName}</strong>
                           </span>
-                          {partnerPhone && (
-                            <span className="flex items-center gap-1.5 text-emerald-700 font-bold">
-                              <Phone size={14} /> {partnerPhone}
-                            </span>
-                          )}
                         </div>
 
                         {hold.meetup_summary?.note && (

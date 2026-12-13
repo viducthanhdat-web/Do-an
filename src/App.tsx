@@ -25,6 +25,7 @@ function AppContent() {
     if (
       !loading &&
       ((activeTab === 'admin' && !canAccessStaffPanel) ||
+        (activeTab === 'messages' && !profile) ||
         (profile?.role !== 'student' &&
           (activeTab === 'my-items' ||
             activeTab === 'my-holds' ||
@@ -33,9 +34,10 @@ function AppContent() {
     ) {
       setActiveTab('marketplace');
     }
-  }, [loading, activeTab, canAccessStaffPanel, profile?.role]);
+  }, [loading, activeTab, canAccessStaffPanel, profile]);
 
   const handleSetActiveTab = (tab: string) => {
+    if (tab === 'messages' && !profile) return;
     if (
       (tab === 'post' || tab === 'my-items' || tab === 'my-holds' || tab === 'saved-items') &&
       profile?.role !== 'student'
@@ -82,7 +84,6 @@ function AppContent() {
         {activeTab === 'messages' && (
           <Messages
             key="messages"
-            onLoginRequest={() => setLoginOpen(true)}
             selectedHoldChatId={selectedHoldChatId}
             onHoldChatSelect={setSelectedHoldChatId}
           />

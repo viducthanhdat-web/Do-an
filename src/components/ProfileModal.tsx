@@ -3,7 +3,7 @@ import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, toDateSafe, TrustHistoryEntry } from '../types/schema';
-import { X, ShieldCheck, Award, Phone, Hash, User as UserIcon, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { X, ShieldCheck, Award, Hash, User as UserIcon, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { format } from 'date-fns';
 import { motion } from 'motion/react';
 import { cn, formatUserError, logFirestoreError, OperationType } from '../lib/utils';
@@ -12,7 +12,6 @@ export const ProfileModal: React.FC<{ isOpen: boolean; onClose: () => void }> = 
   const { profile, updateProfileInfo } = useAuth();
   const [fullName, setFullName] = useState('');
   const [studentIdCode, setStudentIdCode] = useState('');
-  const [phoneNumber, setPhoneNumber] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -22,7 +21,6 @@ export const ProfileModal: React.FC<{ isOpen: boolean; onClose: () => void }> = 
     if (profile) {
       setFullName(profile.full_name || '');
       setStudentIdCode(profile.student_id_code || '');
-      setPhoneNumber(profile.phone_number || '');
     }
   }, [profile]);
 
@@ -54,7 +52,6 @@ export const ProfileModal: React.FC<{ isOpen: boolean; onClose: () => void }> = 
       await updateProfileInfo({
         full_name: fullName,
         student_id_code: studentIdCode,
-        phone_number: phoneNumber,
       });
       setSavedMsg('Đã cập nhật hồ sơ sinh viên thành công!');
     } catch (err: unknown) {
@@ -143,7 +140,7 @@ export const ProfileModal: React.FC<{ isOpen: boolean; onClose: () => void }> = 
 
         {/* Edit Profile Form */}
         <form onSubmit={handleSave} className="space-y-4 mb-8">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1.5 mb-1.5">
                 <Hash size={13} /> Mã sinh viên
@@ -165,19 +162,6 @@ export const ProfileModal: React.FC<{ isOpen: boolean; onClose: () => void }> = 
                 maxLength={100}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-sm"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1.5 mb-1.5">
-                <Phone size={13} /> SĐT liên hệ
-              </label>
-              <input
-                required
-                maxLength={30}
-                value={phoneNumber}
-                onChange={(e) => setPhoneNumber(e.target.value)}
-                placeholder="09xx..."
                 className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-sm"
               />
             </div>

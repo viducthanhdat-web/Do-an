@@ -83,7 +83,7 @@ export const BOT_INTENTS: BotIntent[] = [
       'dang nhap email truong',
     ],
     answer:
-      'UniExchange ưu tiên xác thực bằng email sinh viên (*.edu.vn), tài khoản Google hoặc số điện thoại để đảm bảo cộng đồng trao đổi an toàn nội bộ sinh viên. Tài khoản sinh viên chỉ xem và thao tác với bài đăng, lịch hẹn và phòng hỗ trợ của chính mình.',
+      'UniExchange sử dụng email sinh viên (*.edu.vn) hoặc tài khoản Google thuộc email trường để xác thực, đảm bảo cộng đồng trao đổi an toàn nội bộ sinh viên. Tài khoản sinh viên chỉ xem và thao tác với bài đăng, lịch hẹn và phòng hỗ trợ của chính mình.',
     quickReplies: DEFAULT_STUDENT_QUICK_REPLIES,
   },
   {

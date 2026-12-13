@@ -22,9 +22,6 @@
         <mxCell id="fs_u4" parent="fs_users" style="text;align=left;spacingLeft=8;fontSize=12;" value="+ full_name : String" vertex="1">
           <mxGeometry height="26" width="320" y="110" as="geometry" />
         </mxCell>
-        <mxCell id="fs_u5" parent="fs_users" style="text;align=left;spacingLeft=8;fontSize=12;" value="+ phone_number : String" vertex="1">
-          <mxGeometry height="26" width="320" y="136" as="geometry" />
-        </mxCell>
         <mxCell id="fs_u6" parent="fs_users" style="text;align=left;spacingLeft=8;fontSize=12;" value="+ avatar_url : String" vertex="1">
           <mxGeometry height="26" width="320" y="162" as="geometry" />
         </mxCell>
@@ -374,7 +371,7 @@
         <mxCell id="lg_u3" parent="lg_u" style="text;align=left;spacingLeft=6;fontSize=12;" value="+ email : VARCHAR(100) [UQ]" vertex="1">
           <mxGeometry height="26" width="280" y="82" as="geometry" />
         </mxCell>
-        <mxCell id="lg_u4" parent="lg_u" style="text;align=left;spacingLeft=6;fontSize=12;" value="+ full_name, phone_number, avatar_url" vertex="1">
+        <mxCell id="lg_u4" parent="lg_u" style="text;align=left;spacingLeft=6;fontSize=12;" value="+ full_name, avatar_url" vertex="1">
           <mxGeometry height="26" width="280" y="108" as="geometry" />
         </mxCell>
         <mxCell id="lg_u5" parent="lg_u" style="text;align=left;spacingLeft=6;fontSize=12;" value="+ role : ENUM('student','admin')" vertex="1">

@@ -35,7 +35,7 @@
 
 | Mã YC | Nhóm chức năng | Actor | Mô tả tóm tắt |
 | :---: | :--- | :---: | :--- |
-| **`FR-01`** | Xác thực & Hồ sơ | Sinh viên, Admin | Đăng nhập Email trường / Google / SĐT OTP; khởi tạo hồ sơ `100` điểm uy tín & xem sổ cái `trust_history`. |
+| **`FR-01`** | Xác thực & Hồ sơ | Sinh viên, Admin | Đăng ký bằng email trường có miền `.edu.vn` hoặc Google với email trường; khởi tạo hồ sơ `100` điểm uy tín & xem sổ cái `trust_history`. |
 | **`FR-02`** | Đăng tin & Quản lý đồ | Sinh viên (`Seller / Donor`) | Chỉ Sinh viên được đăng và quản lý bài đăng; Admin/Manager không có mục Đồ của tôi hoặc Đăng tin mới. Bài đăng tặng `0đ` (`gift`) hoặc nhượng giá tượng trưng (`sell`) kèm ảnh, mã môn học & độ mới; chia thành đang duyệt, đã duyệt và bị từ chối, mỗi tab phân trang 6 bài; xóa khi chưa `held`. |
 | **`FR-03`** | Kiểm duyệt & Danh mục | `Admin`, `Manager` | Tách danh sách chờ duyệt và lịch sử kiểm duyệt; phân trang 6 bài/mỗi trang. Duyệt / từ chối / ẩn bài đăng (ghi vết `moderation_logs`); quản trị `categories`, `subjects`, `meetup_locations`. |
 | **`FR-04`** | Tìm kiếm, Bộ lọc & Yêu thích | `Requester` | Tìm nhanh theo tên sách/mã học phần; lọc danh mục/tình trạng, hình thức, sắp xếp theo giá/ngày đăng và quản lý vật phẩm yêu thích. Yêu thích không giữ chỗ hay tạo giao dịch. |
@@ -117,7 +117,7 @@ uniexchange/
 ├── src/
 │   ├── components/
 │   │   ├── Layout.tsx             # Khung giao diện, điều hướng & hiển thị Trust Score Realtime
-│   │   ├── LoginModal.tsx         # Đăng nhập / Đăng ký (Email sinh viên, Google, SĐT OTP)
+│   │   ├── LoginModal.tsx         # Đăng nhập / Đăng ký (Email sinh viên, Google)
 │   │   ├── ProfileModal.tsx       # Cập nhật hồ sơ cá nhân & xem sổ cái lịch sử trust_history
 │   │   ├── Marketplace.tsx        # Sàn trao đổi, tìm kiếm từ khóa, lọc môn học & lọc đồ 0đ
 │   │   ├── PostItem.tsx           # Đăng tin chia sẻ học liệu + tải ảnh lên Firebase Storage

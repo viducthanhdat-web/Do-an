@@ -12,7 +12,7 @@ rules_version = '2';
 //    - student_id_code: string (required, <= 50 chars)
 //    - email: string (required, <= 254 chars)
 //    - full_name: string (required, 1..100 chars)
-//    - phone_number: string (required, <= 30 chars)
+//    - phone_number: optional legacy field; accepted only to preserve existing profiles
 //    - avatar_url: string | null (optional, <= 200000 chars)
 //    - role: 'student' | 'manager' | 'admin' (required, immutable for non-admins)
 //    - current_trust_score: int (required, 100 on create, 0..200)
@@ -163,6 +163,18 @@ service cloud.firestore {
              request.auth.token.get('email_verified', false) == true;
     }
 
+    function isSchoolEmail(email) {
+      return email is string &&
+             email.matches('(?i)^[^@]+@[^@]+[.]edu[.]vn$');
+    }
+
+    function isAllowedProfileIdentity(data) {
+      let tokenEmail = request.auth.token.get('email', '');
+      return tokenEmail is string &&
+             data.email == tokenEmail &&
+             (isSchoolEmail(tokenEmail) || isBootstrapAdminEmail());
+    }
+
     function isAdmin() {
       return isSignedIn() && (
         ('role' in request.auth.token && request.auth.token.role == 'admin') ||
@@ -285,9 +297,10 @@ service cloud.firestore {
 
     function isValidUser(data) {
       let required = [
-        'student_id_code', 'email', 'full_name', 'phone_number',
+        'student_id_code', 'email', 'full_name',
         'role', 'current_trust_score', 'status', 'created_at', 'updated_at'
       ];
+      // Existing profiles may still contain this field; clients no longer create or update it.
       let allowed = [
         'uid', 'student_id_code', 'email', 'full_name', 'phone_number',
         'avatar_url', 'role', 'can_manage_support_chats', 'current_trust_score', 'status',
@@ -300,7 +313,8 @@ service cloud.firestore {
              data.student_id_code is string && data.student_id_code.size() <= 50 &&
              data.email is string && data.email.size() <= 254 &&
              data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 100 &&
-             data.phone_number is string && data.phone_number.size() <= 30 &&
+             (!('phone_number' in data) ||
+              (data.phone_number is string && data.phone_number.size() <= 30)) &&
              isOptionalNullableString(data, 'avatar_url', 200000) &&
              data.role in ['student', 'manager', 'admin'] &&
              (!('can_manage_support_chats' in data) || data.can_manage_support_chats is bool) &&
@@ -1029,16 +1043,19 @@ service cloud.firestore {
                     incoming().get('account_deleted', false) == false &&
                     incoming().get('last_trust_ref_id', null) == null &&
                     incoming().get('can_manage_support_chats', false) == false &&
+                    !('phone_number' in incoming()) &&
+                    isAllowedProfileIdentity(incoming()) &&
                     (incoming().role == 'student' ||
                      (incoming().role == 'admin' && isBootstrapAdminEmail())) &&
                     incoming().created_at == request.time &&
                     incoming().updated_at == request.time;
 
-      allow update: if isValidUser(incoming()) && (
+      allow update: if isValidUser(incoming()) &&
+                      incoming().get('phone_number', null) == existing().get('phone_number', null) && (
                       // Owner updating own editable profile fields only
                       (isOwner(userId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'student_id_code', 'full_name', 'phone_number', 'avatar_url', 'updated_at'
+                         'student_id_code', 'full_name', 'avatar_url', 'updated_at'
                        ]) &&
                        incoming().updated_at == request.time) ||
                       (isOwner(userId) &&
@@ -1058,7 +1075,7 @@ service cloud.firestore {
                        incoming().role == 'student' &&
                        isValidManagerStatusUpdate(existing(), incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'student_id_code', 'full_name', 'phone_number', 'avatar_url', 'status',
+                         'student_id_code', 'full_name', 'avatar_url', 'status',
                          'suspended_until', 'updated_at'
                        ]) &&
                        incoming().updated_at == request.time) ||
@@ -1405,7 +1422,10 @@ service cloud.firestore {
     // Item reports are submitted by students and reviewed by active staff.
     match /item_reports/{reportId} {
       allow get: if isStaff() ||
-                 (isSignedIn() && resource.data.reporter_uid == request.auth.uid);
+                 (isSignedIn() && (
+                   (resource == null && reportId.matches('.*_' + request.auth.uid)) ||
+                   (resource != null && resource.data.reporter_uid == request.auth.uid)
+                 ));
       allow list: if isStaff();
 
       allow create: if isActiveStudent() &&

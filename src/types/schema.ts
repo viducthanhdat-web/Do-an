@@ -6,7 +6,6 @@ export interface UserProfile {
   student_id_code: string;
   email: string;
   full_name: string;
-  phone_number: string;
   avatar_url: string;
   role: UserRole;
   can_manage_support_chats?: boolean;
@@ -173,12 +172,10 @@ export interface HoldDoc {
   seller_id: string;
   seller_summary?: {
     full_name: string;
-    phone_number: string;
   };
   requester_id: string;
   requester_summary?: {
     full_name: string;
-    phone_number: string;
   };
   meetup_summary?: {
     meetup_id?: string;
@@ -268,24 +265,8 @@ export function isRootBootstrapAdminEmail(email?: string | null): boolean {
   return (email || '').trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
 }
 
-export function normalizePhoneNumber(value: string): string {
-  const phone = value.trim();
-  if (!phone) return '';
-  if (!/^\+?[\d\s()-]+$/.test(phone)) {
-    throw new Error('Số điện thoại chỉ được chứa chữ số và ký tự +, dấu cách, dấu ngoặc hoặc dấu gạch ngang.');
-  }
-  const digits = phone.replace(/[^\d]/g, '');
-  const normalized = phone.startsWith('+')
-    ? `+${digits}`
-    : digits.startsWith('0')
-    ? `+84${digits.slice(1)}`
-    : digits.startsWith('84')
-    ? `+${digits}`
-    : '';
-  if (!/^\+[1-9]\d{7,14}$/.test(normalized)) {
-    throw new Error('Số điện thoại không hợp lệ. Hãy dùng định dạng quốc tế, ví dụ +84901234567.');
-  }
-  return normalized;
+export function isEduVnEmail(email?: string | null): boolean {
+  return /^[^\s@]+@(?:[a-z0-9-]+\.)+edu\.vn$/i.test((email || '').trim());
 }
 
 export function hasActiveManagerAccess(
@@ -348,7 +329,6 @@ export function normalizeUserDoc(
   fallback?: {
     email?: string | null;
     displayName?: string | null;
-    phoneNumber?: string | null;
     photoURL?: string | null;
     emailVerified?: boolean;
   }
@@ -371,7 +351,6 @@ export function normalizeUserDoc(
       'SV00000',
     email,
     full_name: raw?.full_name || raw?.displayName || fallback?.displayName || 'Sinh viên',
-    phone_number: raw?.phone_number ?? raw?.phoneNumber ?? fallback?.phoneNumber ?? '',
     avatar_url: raw?.avatar_url ?? raw?.photoURL ?? fallback?.photoURL ?? '',
     role: resolvedRole,
     account_deleted: Boolean(raw?.account_deleted),
@@ -428,12 +407,10 @@ export function normalizeHoldDoc(id: string, raw: any): HoldDoc {
     seller_id: raw.seller_id || raw.sellerId || '',
     seller_summary: raw.seller_summary || {
       full_name: raw.sellerName || 'Người đăng',
-      phone_number: '',
     },
     requester_id: raw.requester_id || raw.requesterId || '',
     requester_summary: raw.requester_summary || {
       full_name: raw.requesterName || 'Người nhận',
-      phone_number: '',
     },
     meetup_summary: raw.meetup_summary
       ? {

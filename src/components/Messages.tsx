@@ -41,7 +41,6 @@ import { cn, formatUserError, logFirestoreError, OperationType } from '../lib/ut
 import {
   AlertTriangle,
   Bot,
-  CheckCircle,
   CheckCircle2,
   Copy,
   Headset,
@@ -106,12 +105,10 @@ function UnreadCountBadge({ count }: { count: number }) {
 }
 
 export const Messages: React.FC<{
-  onLoginRequest?: () => void;
   embeddedInDashboard?: boolean;
   selectedHoldChatId?: string | null;
   onHoldChatSelect?: (holdId: string | null) => void;
 }> = ({
-  onLoginRequest,
   embeddedInDashboard = false,
   selectedHoldChatId,
   onHoldChatSelect,
@@ -609,57 +606,7 @@ export const Messages: React.FC<{
     }
   };
 
-  // --- Màn hình chưa đăng nhập ---
-  if (!user) {
-    return (
-      <motion.div
-        key="messages-guest"
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -12 }}
-        className="flex items-center justify-center py-8 px-4"
-      >
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-10 max-w-md w-full text-center space-y-6">
-          <div className="w-20 h-20 rounded-full bg-slate-100 flex items-center justify-center mx-auto">
-            <MessageCircle size={36} className="text-slate-600" />
-          </div>
-
-          <div>
-            <h2 className="text-xl font-bold text-slate-900 mb-2">
-              Trợ lý Chatbot & Kênh Hỗ Trợ
-            </h2>
-            <p className="text-slate-500 text-sm leading-relaxed">
-              Đăng nhập bằng tài khoản sinh viên để hỏi đáp tự động với Chatbot về quy trình đăng đồ, giữ chỗ 24–48h, hoặc kết nối trực tiếp với Admin / Manager khi cần hỗ trợ thêm.
-            </p>
-          </div>
-
-          <button
-            onClick={onLoginRequest}
-            className="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold py-3 rounded-xl transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-slate-200"
-          >
-            <MessageCircle size={18} />
-            Bắt đầu trò chuyện
-          </button>
-
-          <div className="bg-slate-50 rounded-xl p-4 text-left space-y-2 border border-slate-200">
-            <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-              <CheckCircle size={14} className="text-emerald-600" />
-              Cơ chế phân quyền & hỗ trợ thông minh:
-            </p>
-            {[
-              'Mỗi sinh viên có phòng chat riêng tư, bảo mật thông tin.',
-              'Chatbot trả lời tức thì các hướng dẫn sử dụng thuộc quyền Sinh viên.',
-              'Câu hỏi lạ hoặc yêu cầu ngoài phạm vi được chuyển riêng cho Admin / Manager vào xử lý.',
-            ].map((item, i) => (
-              <p key={i} className="text-xs text-slate-500">
-                • {item}
-              </p>
-            ))}
-          </div>
-        </div>
-      </motion.div>
-    );
-  }
+  if (!user) return null;
 
   // --- Đã đăng nhập ---
   return (

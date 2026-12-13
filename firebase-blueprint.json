@@ -9,7 +9,6 @@
         "student_id_code": { "type": "string", "maxLength": 50 },
         "email": { "type": "string", "format": "email" },
         "full_name": { "type": "string", "maxLength": 100 },
-        "phone_number": { "type": "string", "maxLength": 30 },
         "avatar_url": { "type": "string" },
         "role": { "type": "string", "enum": ["student", "manager", "admin"] },
         "current_trust_score": { "type": "integer", "minimum": 0, "maximum": 200 },
@@ -20,7 +19,7 @@
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       },
-      "required": ["student_id_code", "email", "full_name", "phone_number", "role", "current_trust_score", "status", "created_at", "updated_at"]
+      "required": ["student_id_code", "email", "full_name", "role", "current_trust_score", "status", "created_at", "updated_at"]
     },
     "TrustHistory": {
       "title": "TrustHistory",

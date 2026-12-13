@@ -5,8 +5,8 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   hasActiveManagerAccess,
   hasStaffAccess,
+  isEduVnEmail,
   isRootBootstrapAdminEmail,
-  normalizePhoneNumber,
   UserRole,
   UserStatus,
 } from '../src/types/schema';
@@ -37,7 +37,6 @@ function createInitialStore(): SimStore {
     data: {
       uid: 'seller_01',
       full_name: 'Nguyễn Văn Seller',
-      phone_number: '0901000000',
       current_trust_score: 120,
       status: 'active',
       hold_locked_until: null,
@@ -51,7 +50,6 @@ function createInitialStore(): SimStore {
       data: {
         uid,
         full_name: `Sinh viên ${i}`,
-        phone_number: `09010000${String(i).padStart(2, '0')}`,
         current_trust_score: 100,
         status: 'active',
         hold_locked_until: null,
@@ -64,7 +62,6 @@ function createInitialStore(): SimStore {
     data: {
       uid: 'student_low_trust',
       full_name: 'Sinh viên Bị Khóa',
-      phone_number: '0909999999',
       current_trust_score: 45,
       status: 'active',
       hold_locked_until: null,
@@ -694,11 +691,15 @@ async function main() {
   assert.equal(hasStaffAccess(candidate), false);
   console.log('[PASS] Scenario 8: Admin Appoints/Revokes Manager, Root Admin Protection & Active-Status Invariants');
 
-  // Scenario 9: Normalize phone numbers consistently for student profiles
-  assert.equal(normalizePhoneNumber('0901 234 567'), '+84901234567');
-  assert.equal(normalizePhoneNumber('+84901234567'), '+84901234567');
-  assert.throws(() => normalizePhoneNumber('not-a-phone'), /Số điện thoại/);
-  console.log('[PASS] Scenario 9: Phone Number Normalization and Validation');
+  // Scenario 9: School email domain validation
+  assert.equal(isEduVnEmail('student@university.edu.vn'), true);
+  assert.equal(isEduVnEmail('student@dept.university.edu.vn'), true);
+  assert.equal(isEduVnEmail(' Student@University.EDU.VN '), true);
+  assert.equal(isEduVnEmail('student@gmail.com'), false);
+  assert.equal(isEduVnEmail('student@edu.vn'), false);
+  assert.equal(isEduVnEmail('student@university.edu.vn.example.com'), false);
+  assert.equal(isEduVnEmail('student @university.edu.vn'), false);
+  console.log('[PASS] Scenario 9: .edu.vn email validation and non-school rejection');
 
   console.log('\nALL 9 SCENARIOS PASSED.');
 }

@@ -34,7 +34,6 @@ import {
   ItemReportReason,
   MeetupLocationDoc,
   normalizeItemDoc,
-  normalizePhoneNumber,
   normalizeUserDoc,
   ROLE_DESCRIPTIONS,
   ROLE_LABELS,
@@ -117,7 +116,7 @@ export const AdminDashboard: React.FC = () => {
   const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
   const [userStatusFilter, setUserStatusFilter] = useState<UserStatus>('active');
   const [userDrafts, setUserDrafts] = useState<
-    Record<string, { full_name: string; phone_number: string }>
+    Record<string, { full_name: string }>
   >({});
   // Add Subject Form
   const [subCode, setSubCode] = useState('');
@@ -156,7 +155,6 @@ export const AdminDashboard: React.FC = () => {
     return !keyword ||
       u.full_name.toLowerCase().includes(keyword) ||
       u.email.toLowerCase().includes(keyword) ||
-      u.phone_number.toLowerCase().includes(keyword) ||
       u.student_id_code.toLowerCase().includes(keyword);
   });
   const filteredUsers = matchingUsers.filter((u) => u.status === userStatusFilter);
@@ -321,18 +319,16 @@ export const AdminDashboard: React.FC = () => {
     if (!profile || !user) return;
     const draft = userDrafts[target.uid] || {
       full_name: target.full_name,
-      phone_number: target.phone_number,
     };
     setErrorMsg('');
     setFeedbackMsg('');
     setBusyKey(`save-user-${target.uid}`);
     try {
       if (profile.role === 'manager') {
-        await updateStudentAccountByManager(target.uid, profile, draft.full_name, draft.phone_number);
+        await updateStudentAccountByManager(target.uid, profile, draft.full_name);
       } else {
         await updateDoc(doc(db, 'users', target.uid), {
           full_name: draft.full_name.trim(),
-          phone_number: normalizePhoneNumber(draft.phone_number),
           updated_at: serverTimestamp(),
         });
       }
@@ -1139,7 +1135,7 @@ export const AdminDashboard: React.FC = () => {
                   setUserSearch(e.target.value);
                   userPagination.setCurrentPage(1);
                 }}
-                placeholder="Tìm theo tên, email, mã SV hoặc số điện thoại"
+                placeholder="Tìm theo tên, email hoặc mã SV"
                 className="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm"
               />
             </label>
@@ -1157,7 +1153,6 @@ export const AdminDashboard: React.FC = () => {
                   target.uid === user?.uid || isRootBootstrapAdminEmail(target.email);
                 const draft = userDrafts[target.uid] || {
                   full_name: target.full_name,
-                  phone_number: target.phone_number,
                 };
                 return (
                   <article
@@ -1193,7 +1188,7 @@ export const AdminDashboard: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2">
+                    <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-2">
                       <input
                         aria-label={`Họ tên ${target.full_name}`}
                         maxLength={100}
@@ -1203,19 +1198,6 @@ export const AdminDashboard: React.FC = () => {
                           setUserDrafts({
                             ...userDrafts,
                             [target.uid]: { ...draft, full_name: e.target.value },
-                          })
-                        }
-                        className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm disabled:opacity-60"
-                      />
-                      <input
-                        aria-label={`Số điện thoại ${target.full_name}`}
-                        maxLength={30}
-                        value={draft.phone_number}
-                        disabled={isProtected || target.account_deleted}
-                        onChange={(e) =>
-                          setUserDrafts({
-                            ...userDrafts,
-                            [target.uid]: { ...draft, phone_number: e.target.value },
                           })
                         }
                         className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm disabled:opacity-60"

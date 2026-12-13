@@ -1,7 +1,7 @@
 # Security Specification: UniExchange School Textbook & Equipment Exchange System
 
 ## Data Invariants (`snake_case` Standardized Schema)
-1. A student can only modify their own editable profile fields (`student_id_code`, `full_name`, `phone_number`, `avatar_url`, `updated_at`), never `role` or arbitrary `current_trust_score`.
+1. A student can only modify their own editable profile fields (`student_id_code`, `full_name`, `avatar_url`, `updated_at`), never `role` or arbitrary `current_trust_score`. Phone authentication and collection have been removed.
 2. Only the seller (`seller_id == request.auth.uid`) or an `admin` can edit or delete an item, and deletion/editing is strictly blocked while `item_status == 'held'`.
 3. An item's `item_status` can only transition `available -> held` atomically alongside a newly created active `/holds/{holdId}` verified via `getAfter()`.
 4. Every `/holds/{holdId}` document must reference an existing, `approved`, `available` `/items/{itemId}` and requires `current_trust_score >= 50` and `status == 'active'`.

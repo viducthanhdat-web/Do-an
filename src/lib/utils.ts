@@ -101,12 +101,6 @@ export function formatUserError(
   if (code === 'auth/too-many-requests') {
     return 'Bạn thao tác quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.';
   }
-  if (code === 'auth/invalid-phone-number') {
-    return 'Số điện thoại không hợp lệ (ví dụ: +84901234567).';
-  }
-  if (code === 'auth/invalid-verification-code' || code === 'auth/code-expired') {
-    return 'Mã OTP không đúng hoặc đã hết hạn.';
-  }
   if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
     return 'Bạn không có quyền thực hiện thao tác này hoặc dữ liệu không hợp lệ.';
   }
