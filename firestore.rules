@@ -1204,17 +1204,17 @@ service cloud.firestore {
         }
 
         function isValidHoldMessageNotification(data) {
-          let holdPath = /databases/$(database)/documents/holds/$(data.resource_id);
-          let messagePath = /databases/$(database)/documents/holds/$(data.resource_id)/messages/$(notificationId);
+          let holdAfter = getAfter(/databases/$(database)/documents/holds/$(data.resource_id));
+          let messageAfter = getAfter(/databases/$(database)/documents/holds/$(data.resource_id)/messages/$(notificationId));
           return isActiveStudent() &&
-                 existsAfter(holdPath) &&
-                 existsAfter(messagePath) &&
-                 getAfter(messagePath).data.sender_uid == request.auth.uid &&
+                 holdAfter != null &&
+                 messageAfter != null &&
+                 messageAfter.data.sender_uid == request.auth.uid &&
                  (
-                   (getAfter(holdPath).data.requester_id == request.auth.uid &&
-                    getAfter(holdPath).data.seller_id == userId) ||
-                   (getAfter(holdPath).data.seller_id == request.auth.uid &&
-                    getAfter(holdPath).data.requester_id == userId)
+                   (holdAfter.data.requester_id == request.auth.uid &&
+                    holdAfter.data.seller_id == userId) ||
+                   (holdAfter.data.seller_id == request.auth.uid &&
+                    holdAfter.data.requester_id == userId)
                  );
         }
 
@@ -1223,8 +1223,10 @@ service cloud.firestore {
                       userId != request.auth.uid &&
                       isValidNotification(incoming()) &&
                       (
-                        isValidItemNotification(incoming()) ||
-                        isValidHoldNotification(incoming()) ||
+                        (incoming().type in ['item_approved', 'item_rejected', 'item_hidden'] &&
+                         isValidItemNotification(incoming())) ||
+                        (incoming().type in ['hold_created', 'meetup_confirmed', 'meetup_rescheduled'] &&
+                         isValidHoldNotification(incoming())) ||
                         (incoming().type == 'support_reply' &&
                          isValidSupportReplyNotification(incoming())) ||
                         (incoming().type == 'transaction_message' &&
@@ -1536,7 +1538,9 @@ service cloud.firestore {
                     canRequesterCreateHold(holdId, incoming());
 
       allow update: if isValidHold(incoming()) && (
-                      (isActiveStudent() && isValidHoldUnreadReadUpdate()) ||
+                      ((incoming().diff(existing()).affectedKeys().hasOnly(['unread_by_requester']) ||
+                        incoming().diff(existing()).affectedKeys().hasOnly(['unread_by_seller'])) &&
+                       isValidHoldUnreadReadUpdate()) ||
                       (isSignedIn() &&
                        existing().hold_status == 'active' &&
                        incoming().updated_at == request.time &&
@@ -1562,7 +1566,7 @@ service cloud.firestore {
       allow delete: if isAdmin();
 
       match /messages/{messageId} {
-        function isHoldParticipant() {
+        function canAccessHoldMessages(requireActive) {
           let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
           let hold = get(/databases/$(database)/documents/holds/$(holdId));
           return isSignedIn() &&
@@ -1570,13 +1574,9 @@ service cloud.firestore {
                  userDoc.data.get('role', '') == 'student' &&
                  userDoc.data.get('status', 'active') == 'active' &&
                  hold != null &&
+                 (!requireActive || hold.data.get('hold_status', '') == 'active') &&
                  (hold.data.requester_id == request.auth.uid ||
                   hold.data.seller_id == request.auth.uid);
-        }
-
-        function isActiveHold() {
-          let hold = get(/databases/$(database)/documents/holds/$(holdId));
-          return hold != null && hold.data.get('hold_status', '') == 'active';
         }
 
         function isMessageSummaryUpdated() {
@@ -1587,9 +1587,8 @@ service cloud.firestore {
                  hold.data.get('last_chat_message_at', null) == request.time;
         }
 
-        allow read: if isHoldParticipant();
-        allow create: if isHoldParticipant() &&
-                      isActiveHold() &&
+        allow read: if canAccessHoldMessages(false);
+        allow create: if canAccessHoldMessages(true) &&
                       isValidId(messageId) &&
                       incoming().keys().hasOnly(['sender_uid', 'text', 'created_at']) &&
                       incoming().keys().hasAll(['sender_uid', 'text', 'created_at']) &&
