@@ -19,6 +19,7 @@ import {
   HoldDoc,
   ItemReportReason,
   isRootBootstrapAdminEmail,
+  MAX_ACTIVE_HOLDS,
   toDateSafe,
   TrustEventType,
   UserProfile,
@@ -61,6 +62,25 @@ export function validateHoldWindow(
   }
 }
 
+function computeDecrementedActiveHoldsCount(
+  userData: DocumentData,
+  fallbackRemainingCount?: number
+): number {
+  if (
+    typeof userData.active_holds_count === 'number' &&
+    Number.isFinite(userData.active_holds_count)
+  ) {
+    return Math.max(0, Math.trunc(userData.active_holds_count) - 1);
+  }
+  if (
+    typeof fallbackRemainingCount === 'number' &&
+    Number.isFinite(fallbackRemainingCount)
+  ) {
+    return Math.max(0, Math.min(50, Math.trunc(fallbackRemainingCount)));
+  }
+  return 0;
+}
+
 function applyTrustScoreDeltaInTx(params: {
   tx: Transaction;
   userRef: DocumentReference;
@@ -69,10 +89,22 @@ function applyTrustScoreDeltaInTx(params: {
   eventType: TrustEventType;
   referenceId: string | null;
   holdRefId?: string | null;
+  nextActiveHoldsCount?: number;
   description: string;
   nowServer: ReturnType<typeof serverTimestamp>;
 }): void {
-  const { tx, userRef, userData, delta, eventType, referenceId, holdRefId, description, nowServer } = params;
+  const {
+    tx,
+    userRef,
+    userData,
+    delta,
+    eventType,
+    referenceId,
+    holdRefId,
+    nextActiveHoldsCount,
+    description,
+    nowServer,
+  } = params;
   const currentScore = userData.current_trust_score ?? 100;
   const newBalance = Math.max(0, Math.min(200, currentScore + delta));
   const appliedDelta = newBalance - currentScore;
@@ -93,7 +125,9 @@ function applyTrustScoreDeltaInTx(params: {
     : userData.suspended_until ?? null;
   const holdLockedUntil =
     newBalance < 50
-      ? Timestamp.fromDate(new Date(Date.now() + LOCK_DURATION_MS))
+      ? delta < 0
+        ? Timestamp.fromDate(new Date(nowMs + LOCK_DURATION_MS))
+        : userData.hold_locked_until ?? null
       : delta > 0
         ? null
         : userData.hold_locked_until ?? null;
@@ -103,6 +137,9 @@ function applyTrustScoreDeltaInTx(params: {
     hold_locked_until: holdLockedUntil,
     status: nextStatus,
     suspended_until: suspendedUntil,
+    ...(typeof nextActiveHoldsCount === 'number'
+      ? { active_holds_count: nextActiveHoldsCount }
+      : {}),
     ...(holdRefId ? { last_trust_ref_id: holdRefId } : {}),
     updated_at: nowServer,
   });
@@ -134,8 +171,28 @@ export async function createHoldWithTransaction(
   const newHoldRef = doc(collection(db, 'holds'));
   const newMeetupRef = doc(db, 'meetups', newHoldRef.id);
 
+  await releaseExpiredHoldsIfAny().catch(() => 0);
+
+  const existingActiveHoldsSnap = await getDocs(
+    query(
+      collection(db, 'holds'),
+      where('requester_id', '==', requester.uid),
+      where('hold_status', '==', 'active')
+    )
+  );
+  if (existingActiveHoldsSnap.size >= MAX_ACTIVE_HOLDS) {
+    throw new Error(
+      `Bạn đã đạt giới hạn giữ chỗ tối đa ${MAX_ACTIVE_HOLDS} vật phẩm cùng lúc (hiện đang giữ ${existingActiveHoldsSnap.size}/${MAX_ACTIVE_HOLDS}). Vui lòng hoàn tất hoặc hủy bớt phiên đang giữ trước khi đặt thêm.`
+    );
+  }
+  const existingActiveHoldRefs = existingActiveHoldsSnap.docs.map((d) => d.ref);
+
   return await runTransaction(db, async (tx) => {
-    const [reqSnap, itemSnap] = await Promise.all([tx.get(requesterRef), tx.get(itemRef)]);
+    const [reqSnap, itemSnap, ...activeHoldSnaps] = await Promise.all([
+      tx.get(requesterRef),
+      tx.get(itemRef),
+      ...existingActiveHoldRefs.map((ref) => tx.get(ref)),
+    ]);
 
     if (!reqSnap.exists()) {
       throw new Error('Không tìm thấy hồ sơ sinh viên của bạn.');
@@ -151,6 +208,20 @@ export async function createHoldWithTransaction(
     }
     if (reqData.hold_locked_until && toDateSafe(reqData.hold_locked_until).getTime() > Date.now()) {
       throw new Error('Tài khoản đang trong thời gian khóa quyền giữ chỗ do vi phạm lịch hẹn.');
+    }
+
+    const verifiedActiveCount = activeHoldSnaps.filter(
+      (snap) => snap.exists() && snap.data().hold_status === 'active'
+    ).length;
+    const storedActiveCount =
+      typeof reqData.active_holds_count === 'number' && Number.isFinite(reqData.active_holds_count)
+        ? Math.max(0, Math.trunc(reqData.active_holds_count))
+        : 0;
+    const effectiveActiveCount = Math.max(storedActiveCount, verifiedActiveCount);
+    if (effectiveActiveCount >= MAX_ACTIVE_HOLDS) {
+      throw new Error(
+        `Bạn đã đạt giới hạn giữ chỗ tối đa ${MAX_ACTIVE_HOLDS} vật phẩm cùng lúc (hiện đang giữ ${effectiveActiveCount}/${MAX_ACTIVE_HOLDS}). Vui lòng hoàn tất hoặc hủy bớt phiên đang giữ trước khi đặt thêm.`
+      );
     }
 
     if (!itemSnap.exists()) {
@@ -239,6 +310,12 @@ export async function createHoldWithTransaction(
     tx.update(itemRef, {
       item_status: 'held',
       active_hold_id: newHoldRef.id,
+      updated_at: nowServer,
+    });
+
+    tx.update(requesterRef, {
+      active_holds_count: effectiveActiveCount + 1,
+      last_trust_ref_id: newHoldRef.id,
       updated_at: nowServer,
     });
 
@@ -495,13 +572,25 @@ export async function respondToHoldPriceChangeWithTransaction(params: {
     }
 
     const nowServer = serverTimestamp();
+    const nextPriceChange =
+      decision === 'accept'
+        ? {
+            proposed_price: priceChange.proposed_price,
+            proposed_by: priceChange.proposed_by,
+            proposed_at: priceChange.proposed_at,
+            status: 'accepted' as const,
+            accepted_at: nowServer,
+          }
+        : {
+            proposed_price: priceChange.proposed_price,
+            proposed_by: priceChange.proposed_by,
+            proposed_at: priceChange.proposed_at,
+            status: 'rejected' as const,
+            rejected_at: nowServer,
+          };
     tx.update(holdRef, {
       ...(decision === 'accept' ? { item_price: priceChange.proposed_price } : {}),
-      price_change: {
-        ...priceChange,
-        status: decision === 'accept' ? 'accepted' : 'rejected',
-        ...(decision === 'accept' ? { accepted_at: nowServer } : { rejected_at: nowServer }),
-      },
+      price_change: nextPriceChange,
       updated_at: nowServer,
     });
   });
@@ -541,8 +630,16 @@ export async function completeHoldWithTransaction(
     if (holdData.price_change?.status === 'pending') {
       throw new Error('Người nhận cần xác nhận hoặc từ chối giá mới trước khi hoàn tất giao dịch.');
     }
+    if (holdData.meetup_summary?.buyer_confirmed !== true) {
+      throw new Error(
+        'Người nhận cần bấm "Báo đã nhận đồ" trước khi bạn xác nhận bàn giao hoàn tất (FR-06.1).'
+      );
+    }
+    if (!itemSnap.exists() || itemSnap.data().active_hold_id !== hold.id) {
+      throw new Error('Vật phẩm không còn gắn với phiên giữ chỗ này.');
+    }
 
-    const itemData = itemSnap.exists() ? itemSnap.data() : {};
+    const itemData = itemSnap.data();
     const finalAmount =
       typeof holdData.item_price === 'number'
         ? holdData.item_price
@@ -595,14 +692,16 @@ export async function completeHoldWithTransaction(
     });
 
     if (reqSnap.exists()) {
+      const reqData = reqSnap.data();
       applyTrustScoreDeltaInTx({
         tx,
         userRef: requesterRef,
-        userData: reqSnap.data(),
+        userData: reqData,
         delta: 5,
         eventType: 'COMPLETE_TX',
         referenceId: txRef.id,
         holdRefId: hold.id,
+        nextActiveHoldsCount: computeDecrementedActiveHoldsCount(reqData),
         description: `Cộng 5 điểm uy tín khi hoàn tất nhận vật phẩm: ${hold.item_title}`,
         nowServer,
       });
@@ -619,6 +718,22 @@ export async function cancelHoldWithTransaction(
   const requesterRef = doc(db, 'users', hold.requester_id);
   const meetupId = hold.meetup_summary?.meetup_id || hold.id;
   const meetupRef = doc(db, 'meetups', meetupId);
+
+  let fallbackRemainingForRequester: number | undefined;
+  if (actorUid === hold.requester_id) {
+    try {
+      const activeSnap = await getDocs(
+        query(
+          collection(db, 'holds'),
+          where('requester_id', '==', hold.requester_id),
+          where('hold_status', '==', 'active')
+        )
+      );
+      fallbackRemainingForRequester = activeSnap.docs.filter((d) => d.id !== hold.id).length;
+    } catch {
+      fallbackRemainingForRequester = undefined;
+    }
+  }
 
   await runTransaction(db, async (tx) => {
     const [holdSnap, itemSnap, reqSnap, meetupSnap] = await Promise.all([
@@ -645,7 +760,10 @@ export async function cancelHoldWithTransaction(
       updated_at: nowServer,
     });
 
-    if (itemSnap.exists()) {
+    if (
+      itemSnap.exists() &&
+      (!itemSnap.data().active_hold_id || itemSnap.data().active_hold_id === hold.id)
+    ) {
       tx.update(itemRef, {
         item_status: 'available',
         active_hold_id: null,
@@ -660,18 +778,32 @@ export async function cancelHoldWithTransaction(
       });
     }
 
-    if (penalizeRequester && reqSnap.exists()) {
-      applyTrustScoreDeltaInTx({
-        tx,
-        userRef: requesterRef,
-        userData: reqSnap.data(),
-        delta: -10,
-        eventType: 'CANCEL_HOLD',
-        referenceId: hold.id,
-        holdRefId: hold.id,
-        description: `Trừ 10 điểm do hủy giữ chỗ vật phẩm: ${hold.item_title}`,
-        nowServer,
-      });
+    if (reqSnap.exists()) {
+      const reqData = reqSnap.data();
+      const nextActiveHoldsCount = computeDecrementedActiveHoldsCount(
+        reqData,
+        fallbackRemainingForRequester
+      );
+      if (penalizeRequester) {
+        applyTrustScoreDeltaInTx({
+          tx,
+          userRef: requesterRef,
+          userData: reqData,
+          delta: -10,
+          eventType: 'CANCEL_HOLD',
+          referenceId: hold.id,
+          holdRefId: hold.id,
+          nextActiveHoldsCount,
+          description: `Trừ 10 điểm do hủy giữ chỗ vật phẩm: ${hold.item_title}`,
+          nowServer,
+        });
+      } else {
+        tx.update(requesterRef, {
+          active_holds_count: nextActiveHoldsCount,
+          last_trust_ref_id: hold.id,
+          updated_at: nowServer,
+        });
+      }
     }
   });
 }
@@ -737,14 +869,16 @@ export async function releaseExpiredHoldsIfAny(): Promise<number> {
           }
 
           if (reqSnap.exists()) {
+            const reqData = reqSnap.data();
             applyTrustScoreDeltaInTx({
               tx,
               userRef: reqRef,
-              userData: reqSnap.data(),
+              userData: reqData,
               delta: -10,
               eventType: 'EXPIRED_HOLD',
               referenceId: holdDoc.id,
               holdRefId: holdDoc.id,
+              nextActiveHoldsCount: computeDecrementedActiveHoldsCount(reqData),
               description: `Trừ 10 điểm do quá hạn giữ chỗ 24-48h: ${data.item_title}`,
               nowServer,
             });

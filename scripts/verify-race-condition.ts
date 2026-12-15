@@ -7,6 +7,7 @@ import {
   hasStaffAccess,
   isEduVnEmail,
   isRootBootstrapAdminEmail,
+  MAX_ACTIVE_HOLDS,
   UserRole,
   UserStatus,
 } from '../src/types/schema';
@@ -51,6 +52,7 @@ function createInitialStore(): SimStore {
         uid,
         full_name: `Sinh viên ${i}`,
         current_trust_score: 100,
+        active_holds_count: 0,
         status: 'active',
         hold_locked_until: null,
       },
@@ -203,6 +205,10 @@ async function placeHoldInSim(
     if ((reqData.current_trust_score ?? 100) < 50) {
       throw new Error('Điểm tín nhiệm dưới 50 nên quyền đặt giữ chỗ bị khóa (FR-07).');
     }
+    const currentHoldCount = reqData.active_holds_count ?? 0;
+    if (currentHoldCount >= MAX_ACTIVE_HOLDS) {
+      throw new Error(`Bạn đã đạt giới hạn giữ chỗ tối đa ${MAX_ACTIVE_HOLDS} vật phẩm cùng lúc.`);
+    }
     if (!itemData) throw new Error('Vật phẩm không tồn tại.');
     if (itemData.seller_id === params.requesterId) {
       throw new Error('Bạn không thể tự đặt giữ chỗ vật phẩm của chính mình.');
@@ -217,10 +223,15 @@ async function placeHoldInSim(
     await tx.get('users', itemData.seller_id);
     const expiresAt = new Date(nowMs + params.holdDurationHours * 3600 * 1000);
 
+    const itemPrice = typeof itemData.price === 'number' ? itemData.price : 0;
+    const itemType = itemData.item_type === 'sell' || itemPrice > 0 ? 'sell' : 'gift';
+
     tx.set('holds', newHoldId, {
       id: newHoldId,
       item_id: params.itemId,
       item_title: itemData.title,
+      item_type: itemType,
+      item_price: itemPrice,
       seller_id: itemData.seller_id,
       requester_id: params.requesterId,
       hold_start_time: new Date(nowMs),
@@ -251,6 +262,11 @@ async function placeHoldInSim(
       active_hold_id: newHoldId,
     });
 
+    tx.update('users', params.requesterId, {
+      active_holds_count: currentHoldCount + 1,
+      last_trust_ref_id: newHoldId,
+    });
+
     return { holdId: newHoldId };
   });
 }
@@ -270,10 +286,13 @@ function applyTrustDeltaInSim(
 
   const userPatch: Record<string, any> = {
     current_trust_score: newBalance,
+    active_holds_count: Math.max(0, (reqData.active_holds_count ?? 1) - 1),
     last_trust_ref_id: holdRefId,
   };
-  if (newBalance < 50) {
+  if (delta < 0 && newBalance < 50) {
     userPatch.hold_locked_until = new Date(nowMs + 7 * 24 * 3600 * 1000);
+  } else if (delta > 0 && newBalance >= 50) {
+    userPatch.hold_locked_until = null;
   }
 
   tx.update('users', reqData.uid, userPatch);
@@ -289,6 +308,102 @@ function applyTrustDeltaInSim(
   );
 }
 
+async function confirmBuyerReceivedInSim(
+  store: SimStore,
+  holdId: string,
+  actorUid: string
+): Promise<void> {
+  await runSimulatedTransaction(store, async (tx) => {
+    const holdData = await tx.get('holds', holdId);
+    if (!holdData || holdData.hold_status !== 'active') {
+      throw new Error('Phiên giữ chỗ này không còn hoạt động.');
+    }
+    if (actorUid !== holdData.requester_id) {
+      throw new Error('Chỉ sinh viên đặt nhận (Requester) mới có thể xác nhận đã nhận đồ.');
+    }
+    if (holdData.price_change?.status === 'pending') {
+      throw new Error('Vui lòng xác nhận hoặc từ chối giá mới trước khi báo đã nhận đồ.');
+    }
+    tx.update('holds', holdId, {
+      meetup_summary: {
+        ...holdData.meetup_summary,
+        buyer_confirmed: true,
+      },
+    });
+  });
+}
+
+async function proposePriceInSim(
+  store: SimStore,
+  holdId: string,
+  actorUid: string,
+  proposedPrice: number
+): Promise<void> {
+  if (!Number.isInteger(proposedPrice) || proposedPrice < 1 || proposedPrice > 1000000000) {
+    throw new Error('Giá mới phải là số nguyên từ 1 đến 1.000.000.000 đồng.');
+  }
+  await runSimulatedTransaction(store, async (tx) => {
+    const holdData = await tx.get('holds', holdId);
+    if (!holdData || holdData.hold_status !== 'active') {
+      throw new Error('Phiên giữ chỗ này không còn hoạt động.');
+    }
+    if (actorUid !== holdData.seller_id) {
+      throw new Error('Chỉ người đăng vật phẩm mới có thể đề xuất giá mới.');
+    }
+    if (holdData.item_type === 'gift' || typeof holdData.item_price !== 'number' || holdData.item_price <= 0) {
+      throw new Error('Chỉ có thể điều chỉnh giá của vật phẩm đang bán.');
+    }
+    if (holdData.meetup_summary?.buyer_confirmed === true) {
+      throw new Error('Không thể thay đổi giá sau khi người nhận đã xác nhận nhận đồ.');
+    }
+    if (proposedPrice === holdData.item_price) {
+      throw new Error('Giá đề xuất phải khác giá hiện tại.');
+    }
+    tx.update('holds', holdId, {
+      price_change: {
+        proposed_price: proposedPrice,
+        status: 'pending',
+        proposed_by: actorUid,
+        proposed_at: new Date(),
+      },
+    });
+  });
+}
+
+async function respondPriceInSim(
+  store: SimStore,
+  holdId: string,
+  actorUid: string,
+  decision: 'accept' | 'reject'
+): Promise<void> {
+  await runSimulatedTransaction(store, async (tx) => {
+    const holdData = await tx.get('holds', holdId);
+    if (!holdData || holdData.hold_status !== 'active') {
+      throw new Error('Phiên giữ chỗ này không còn hoạt động.');
+    }
+    if (actorUid !== holdData.requester_id) {
+      throw new Error('Chỉ người nhận mới có thể phản hồi đề xuất giá.');
+    }
+    if (holdData.meetup_summary?.buyer_confirmed === true) {
+      throw new Error('Không thể phản hồi giá sau khi đã xác nhận nhận đồ.');
+    }
+    const priceChange = holdData.price_change;
+    if (!priceChange || priceChange.status !== 'pending') {
+      throw new Error('Không có đề xuất giá nào đang chờ xác nhận.');
+    }
+    tx.update('holds', holdId, {
+      ...(decision === 'accept' ? { item_price: priceChange.proposed_price } : {}),
+      price_change: {
+        proposed_price: priceChange.proposed_price,
+        proposed_by: priceChange.proposed_by,
+        proposed_at: priceChange.proposed_at,
+        status: decision === 'accept' ? 'accepted' : 'rejected',
+        ...(decision === 'accept' ? { accepted_at: new Date() } : { rejected_at: new Date() }),
+      },
+    });
+  });
+}
+
 async function completeHoldInSim(store: SimStore, holdId: string, actorUid: string): Promise<void> {
   await runSimulatedTransaction(store, async (tx) => {
     const holdData = await tx.get('holds', holdId);
@@ -297,6 +412,12 @@ async function completeHoldInSim(store: SimStore, holdId: string, actorUid: stri
     }
     if (actorUid !== holdData.seller_id) {
       throw new Error('Chỉ người đăng vật phẩm (Seller) mới có quyền xác nhận đã bàn giao hoàn tất (FR-06.1).');
+    }
+    if (holdData.price_change?.status === 'pending') {
+      throw new Error('Người nhận cần xác nhận hoặc từ chối giá mới trước khi hoàn tất giao dịch.');
+    }
+    if (holdData.meetup_summary?.buyer_confirmed !== true) {
+      throw new Error('Người nhận cần bấm "Báo đã nhận đồ" trước khi bạn xác nhận bàn giao hoàn tất (FR-06.1).');
     }
 
     const [itemData, reqData, meetupData] = await Promise.all([
@@ -365,6 +486,11 @@ async function cancelHoldInSim(
 
     if (actorUid === holdData.requester_id && reqData) {
       applyTrustDeltaInSim(tx, reqData, -10, 'CANCEL_HOLD', holdId, holdId, nowMs);
+    } else if (reqData) {
+      tx.update('users', reqData.uid, {
+        active_holds_count: Math.max(0, (reqData.active_holds_count ?? 1) - 1),
+        last_trust_ref_id: holdId,
+      });
     }
   });
 }
@@ -475,15 +601,18 @@ async function main() {
   assert.doesNotThrow(() => validateHoldWindow(24, new Date(baseNow + 20 * 3600 * 1000), baseNow));
   console.log('[PASS] Scenario 4: Hold Window Validation (24h rejects +36h, accepts +20h)');
 
-  // Scenario 5: Anti-Self-Completion (FR-06.1)
+  // Scenario 5: Two-Phase Handover & Anti-Self-Completion (FR-06.1 / TX-01)
   const winnerUid = holdState.requester_id;
   await assert.rejects(() => completeHoldInSim(store1, winnerHoldId, winnerUid), /Chỉ người đăng vật phẩm/);
+  await assert.rejects(() => completeHoldInSim(store1, winnerHoldId, 'seller_01'), /Báo đã nhận đồ/);
+  await confirmBuyerReceivedInSim(store1, winnerHoldId, winnerUid);
   await completeHoldInSim(store1, winnerHoldId, 'seller_01');
   assert.equal(store1.holds.get(winnerHoldId)!.data.hold_status, 'converted');
   assert.equal(store1.items.get('item_01')!.data.item_status, 'completed');
   assert.equal(store1.users.get(winnerUid)!.data.current_trust_score, 105);
+  assert.equal(store1.users.get(winnerUid)!.data.active_holds_count, 0);
   assert.equal(store1.users.get(winnerUid)!.data.last_trust_ref_id, winnerHoldId);
-  console.log('[PASS] Scenario 5: Anti-Self-Completion & Seller Finalization (+5 trust score)');
+  console.log('[PASS] Scenario 5: Two-Phase Handover, Anti-Self-Completion & Seller Finalization (+5 trust score)');
 
   // Scenario 6: Cancel Hold & Re-acquisition (CANCEL_HOLD)
   const store6 = createInitialStore();
@@ -564,6 +693,7 @@ async function main() {
     proposedTime: new Date(afterExpiryMs + 12 * 3600 * 1000),
     nowMs: afterExpiryMs,
   });
+  await confirmBuyerReceivedInSim(store7, capHoldId, 'student_04');
   await completeHoldInSim(store7, capHoldId, 'seller_01');
   assert.equal(store7.users.get('student_04')!.data.current_trust_score, 200);
   assert.equal(store7.users.get('student_04')!.data.last_trust_ref_id, capHoldId);
@@ -701,7 +831,131 @@ async function main() {
   assert.equal(isEduVnEmail('student @university.edu.vn'), false);
   console.log('[PASS] Scenario 9: .edu.vn email validation and non-school rejection');
 
-  console.log('\nALL 9 SCENARIOS PASSED.');
+  // Scenario 10: Write Skew Prevention — 1 student firing 5 concurrent holds on 5 distinct items (HOLD-11)
+  const store10 = createInitialStore();
+  for (let i = 2; i <= 5; i++) {
+    const id = `item_${String(i).padStart(2, '0')}`;
+    store10.items.set(id, {
+      version: 1,
+      data: {
+        id,
+        seller_id: 'seller_01',
+        seller_summary: { full_name: 'Nguyễn Văn Seller', trust_score: 120, avatar_url: '' },
+        title: `Giáo trình kiểm thử ${i}`,
+        item_type: 'sell',
+        price: 25000,
+        moderation_status: 'approved',
+        item_status: 'available',
+        active_hold_id: null,
+      },
+    });
+  }
+  const writeSkewResults = await Promise.allSettled(
+    ['item_01', 'item_02', 'item_03', 'item_04', 'item_05'].map((itemId) =>
+      placeHoldInSim(store10, {
+        itemId,
+        requesterId: 'student_05',
+        holdDurationHours: 48,
+        proposedTime: validMeetup,
+        nowMs: baseNow,
+      })
+    )
+  );
+  const skewFulfilled = writeSkewResults.filter(
+    (r): r is PromiseFulfilledResult<{ holdId: string }> => r.status === 'fulfilled'
+  );
+  const skewRejected = writeSkewResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  assert.equal(skewFulfilled.length, MAX_ACTIVE_HOLDS, `Expected ${MAX_ACTIVE_HOLDS} holds, got ${skewFulfilled.length}`);
+  assert.equal(skewRejected.length, 5 - MAX_ACTIVE_HOLDS);
+  assert.equal(store10.users.get('student_05')!.data.active_holds_count, MAX_ACTIVE_HOLDS);
+
+  // Seller cancelling one hold frees 1 slot without trust penalty
+  await cancelHoldInSim(store10, skewFulfilled[0].value.holdId, 'seller_01', baseNow);
+  assert.equal(store10.users.get('student_05')!.data.active_holds_count, MAX_ACTIVE_HOLDS - 1);
+  assert.equal(store10.users.get('student_05')!.data.current_trust_score, 100);
+  const freeItemId = ['item_01', 'item_02', 'item_03', 'item_04', 'item_05'].find(
+    (id) => store10.items.get(id)!.data.item_status === 'available'
+  )!;
+  await placeHoldInSim(store10, {
+    itemId: freeItemId,
+    requesterId: 'student_05',
+    holdDurationHours: 24,
+    proposedTime: validMeetup,
+    nowMs: baseNow,
+  });
+  assert.equal(store10.users.get('student_05')!.data.active_holds_count, MAX_ACTIVE_HOLDS);
+  console.log('[PASS] Scenario 10: Write Skew Prevention (1 student -> 5 parallel items => capped at 3,HOLD-11)');
+
+  // Scenario 11: Price Negotiation Lifecycle & Validation (PRICE-01..05 & TX-01)
+  const store11 = createInitialStore();
+  store11.items.set('item_sell_01', {
+    version: 1,
+    data: {
+      id: 'item_sell_01',
+      seller_id: 'seller_01',
+      seller_summary: { full_name: 'Nguyễn Văn Seller', trust_score: 120, avatar_url: '' },
+      title: 'Máy tính Casio FX-580VN X',
+      item_type: 'sell',
+      price: 150000,
+      moderation_status: 'approved',
+      item_status: 'available',
+      active_hold_id: null,
+    },
+  });
+  const { holdId: giftHoldId } = await placeHoldInSim(store11, {
+    itemId: 'item_01',
+    requesterId: 'student_06',
+    holdDurationHours: 48,
+    proposedTime: validMeetup,
+    nowMs: baseNow,
+  });
+  const { holdId: sellHoldId } = await placeHoldInSim(store11, {
+    itemId: 'item_sell_01',
+    requesterId: 'student_06',
+    holdDurationHours: 48,
+    proposedTime: validMeetup,
+    nowMs: baseNow,
+  });
+
+  // PRICE-02: reject 0, negative, float, duplicate price, and gift item
+  await assert.rejects(() => proposePriceInSim(store11, sellHoldId, 'seller_01', 0), /số nguyên từ 1/);
+  await assert.rejects(() => proposePriceInSim(store11, sellHoldId, 'seller_01', -5000), /số nguyên từ 1/);
+  await assert.rejects(() => proposePriceInSim(store11, sellHoldId, 'seller_01', 120000.5), /số nguyên từ 1/);
+  await assert.rejects(() => proposePriceInSim(store11, sellHoldId, 'seller_01', 150000), /khác giá hiện tại/);
+  await assert.rejects(() => proposePriceInSim(store11, giftHoldId, 'seller_01', 10000), /vật phẩm đang bán/);
+
+  // PRICE-01: valid proposal sets pending without changing item_price yet
+  await proposePriceInSim(store11, sellHoldId, 'seller_01', 120000);
+  assert.equal(store11.holds.get(sellHoldId)!.data.price_change.status, 'pending');
+  assert.equal(store11.holds.get(sellHoldId)!.data.item_price, 150000);
+
+  // PRICE-05: non-requester (seller or outsider) cannot accept/reject
+  await assert.rejects(() => respondPriceInSim(store11, sellHoldId, 'seller_01', 'accept'), /Chỉ người nhận/);
+  await assert.rejects(() => respondPriceInSim(store11, sellHoldId, 'student_07', 'reject'), /Chỉ người nhận/);
+
+  // Pending price blocks buyer_confirmed and seller completion
+  await assert.rejects(() => confirmBuyerReceivedInSim(store11, sellHoldId, 'student_06'), /xác nhận hoặc từ chối giá mới/);
+
+  // PRICE-04: buyer rejects -> old price preserved, status rejected
+  await respondPriceInSim(store11, sellHoldId, 'student_06', 'reject');
+  assert.equal(store11.holds.get(sellHoldId)!.data.price_change.status, 'rejected');
+  assert.equal(store11.holds.get(sellHoldId)!.data.item_price, 150000);
+
+  // PRICE-03: seller re-proposes 130000 -> buyer accepts -> item_price becomes 130000
+  await proposePriceInSim(store11, sellHoldId, 'seller_01', 130000);
+  await respondPriceInSim(store11, sellHoldId, 'student_06', 'accept');
+  assert.equal(store11.holds.get(sellHoldId)!.data.price_change.status, 'accepted');
+  assert.equal(store11.holds.get(sellHoldId)!.data.item_price, 130000);
+
+  // TX-01: buyer confirms receipt -> seller completes -> +5 trust score
+  await confirmBuyerReceivedInSim(store11, sellHoldId, 'student_06');
+  await completeHoldInSim(store11, sellHoldId, 'seller_01');
+  assert.equal(store11.holds.get(sellHoldId)!.data.hold_status, 'converted');
+  assert.equal(store11.users.get('student_06')!.data.current_trust_score, 105);
+  assert.equal(store11.users.get('student_06')!.data.active_holds_count, 1);
+  console.log('[PASS] Scenario 11: Price Negotiation (PRICE-01..05) & Two-Phase Handover Completion (TX-01)');
+
+  console.log('\nALL 11 SCENARIOS PASSED.');
 }
 
 main().catch((err) => {

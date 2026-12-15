@@ -1,9 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { collection, doc, getDocs, onSnapshot } from 'firebase/firestore';
+import { collection, doc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../lib/FirebaseProvider';
 import { useStudentFavorites } from '../lib/useStudentFavorites';
-import { createHoldWithTransaction, reportItem, validateHoldWindow } from '../lib/exchangeService';
+import {
+  createHoldWithTransaction,
+  releaseExpiredHoldsIfAny,
+  reportItem,
+  validateHoldWindow,
+} from '../lib/exchangeService';
 import { formatUserError, logFirestoreError, OperationType } from '../lib/utils';
 import {
   CATEGORY_LABELS,
@@ -11,6 +16,7 @@ import {
   DEFAULT_MEETUP_LOCATIONS,
   ItemDoc,
   ItemReportReason,
+  MAX_ACTIVE_HOLDS,
   MeetupLocationDoc,
   normalizeItemDoc,
 } from '../types/schema';
@@ -74,6 +80,7 @@ export const ItemDetail: React.FC<{
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState('');
   const [reportSuccess, setReportSuccess] = useState(false);
+  const [liveActiveHoldsCount, setLiveActiveHoldsCount] = useState<number | null>(null);
 
   useEffect(() => {
     setLiveItem(item);
@@ -114,10 +121,38 @@ export const ItemDetail: React.FC<{
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!user || profile?.role !== 'student') {
+      setLiveActiveHoldsCount(null);
+      return;
+    }
+
+    releaseExpiredHoldsIfAny().catch(() => {});
+
+    const activeHoldsQuery = query(
+      collection(db, 'holds'),
+      where('requester_id', '==', user.uid),
+      where('hold_status', '==', 'active')
+    );
+    const unsubActiveHolds = onSnapshot(
+      activeHoldsQuery,
+      (snap) => {
+        setLiveActiveHoldsCount(snap.size);
+      },
+      (err) => {
+        logFirestoreError(err, OperationType.LIST, 'holds');
+      }
+    );
+    return () => unsubActiveHolds();
+  }, [user, profile?.role]);
+
   const isSeller = user?.uid === liveItem.seller_id;
   const isStudent = profile?.role === 'student';
   const trustScore = profile?.current_trust_score ?? 100;
   const isTrustLocked = !!profile && trustScore < 50;
+  const currentActiveHoldsCount =
+    liveActiveHoldsCount !== null ? liveActiveHoldsCount : profile?.active_holds_count ?? 0;
+  const isHoldQuotaReached = isStudent && currentActiveHoldsCount >= MAX_ACTIVE_HOLDS;
   const isAvailableForHold =
     !itemUnavailableMsg &&
     liveItem.item_status === 'available' &&
@@ -383,6 +418,17 @@ export const ItemDetail: React.FC<{
                   </div>
                 )}
 
+                {!isSeller && isHoldQuotaReached && (
+                  <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-amber-900 text-sm font-semibold flex items-start gap-2.5">
+                    <AlertCircle size={18} className="shrink-0 mt-0.5 text-amber-600" />
+                    <span>
+                      Bạn đang giữ chỗ <strong>{currentActiveHoldsCount}/{MAX_ACTIVE_HOLDS}</strong> vật phẩm (tối đa{' '}
+                      {MAX_ACTIVE_HOLDS} chỗ đang hoạt động cùng lúc). Vui lòng hoàn tất hoặc hủy bớt phiên đang giữ tại
+                      mục &ldquo;Lịch hẹn &amp; Giao dịch&rdquo; trước khi đặt thêm.
+                    </span>
+                  </div>
+                )}
+
                 {!isSeller && !isAvailableForHold && (
                   <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-amber-900 text-sm font-semibold flex items-start gap-2.5">
                     <AlertCircle size={18} className="shrink-0 mt-0.5 text-amber-600" />
@@ -404,6 +450,18 @@ export const ItemDetail: React.FC<{
                     </div>
                   ) : (
                   <form onSubmit={handleHold} className="space-y-4 pt-2 border-t border-slate-100">
+                    {isStudent && (
+                      <div className="flex items-center justify-between rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-600">
+                        <span>Hạn mức giữ chỗ đồng thời</span>
+                        <span
+                          className={
+                            isHoldQuotaReached ? 'text-amber-700 font-extrabold' : 'text-emerald-700 font-extrabold'
+                          }
+                        >
+                          Đang giữ {currentActiveHoldsCount}/{MAX_ACTIVE_HOLDS} món
+                        </span>
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div>
                         <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1.5">
@@ -478,7 +536,14 @@ export const ItemDetail: React.FC<{
                     </div>
 
                     <button
-                      disabled={loading || !user || !isStudent || isTrustLocked || !isAvailableForHold}
+                      disabled={
+                        loading ||
+                        !user ||
+                        !isStudent ||
+                        isTrustLocked ||
+                        isHoldQuotaReached ||
+                        !isAvailableForHold
+                      }
                       type="submit"
                       className="w-full bg-slate-900 text-white py-4 rounded-2xl font-bold text-base hover:bg-slate-800 transition-all shadow-lg flex items-center justify-center gap-2 disabled:opacity-50"
                     >
@@ -488,6 +553,8 @@ export const ItemDetail: React.FC<{
                         'Vui lòng đăng nhập ở thanh bên trái để giữ chỗ'
                       ) : user && !isStudent ? (
                         'Chỉ Sinh viên mới có thể giữ chỗ'
+                      ) : isHoldQuotaReached ? (
+                        `Đã đạt giới hạn giữ tối đa ${MAX_ACTIVE_HOLDS} vật phẩm`
                       ) : !isAvailableForHold ? (
                         'Vật phẩm không còn sẵn sàng để giữ chỗ'
                       ) : (

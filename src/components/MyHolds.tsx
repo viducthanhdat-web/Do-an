@@ -227,13 +227,16 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
     e.preventDefault();
     if (!user) return;
 
+    const trimmedDraft = priceDraft.trim();
+    const parsedPrice = trimmedDraft === '' ? Number.NaN : Number(trimmedDraft);
+
     setActionError('');
     setProcessingId(hold.id);
     try {
       await proposeHoldPriceChangeWithTransaction({
         hold,
         actorUid: user.uid,
-        proposedPrice: Number(priceDraft),
+        proposedPrice: parsedPrice,
       });
       setEditingPriceHoldId(null);
     } catch (err: unknown) {
@@ -583,6 +586,7 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
 
                         {editingPriceHoldId === hold.id && (
                           <form
+                            noValidate
                             onSubmit={(e) => handleSavePriceProposal(e, hold)}
                             className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3"
                           >
@@ -596,10 +600,7 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                               <input
                                 id={`proposed-price-${hold.id}`}
                                 type="number"
-                                min={1}
-                                max={1000000000}
-                                step={1}
-                                required
+                                step="any"
                                 value={priceDraft}
                                 onChange={(e) => setPriceDraft(e.target.value)}
                                 className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
@@ -702,11 +703,19 @@ export const MyHolds: React.FC<{ onOpenChat: (holdId: string) => void }> = ({ on
                                 </span>
                               ) : (
                                 <button
-                                  disabled={processingId === hold.id}
+                                  disabled={processingId === hold.id || !buyerConfirmed}
                                   onClick={() => handleComplete(hold)}
+                                  title={
+                                    buyerConfirmed
+                                      ? 'Xác nhận đã bàn giao vật phẩm hoàn tất'
+                                      : 'Chờ người nhận bấm "Báo đã nhận đồ" trước khi hoàn tất bàn giao'
+                                  }
                                   className="px-5 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-all shadow-md flex items-center justify-center gap-1.5 disabled:opacity-50"
                                 >
-                                  <CheckCircle2 size={15} /> Xác nhận Đã giao đồ (+5đ người nhận)
+                                  <CheckCircle2 size={15} />{' '}
+                                  {buyerConfirmed
+                                    ? 'Xác nhận Đã giao đồ (+5đ người nhận)'
+                                    : 'Chờ người nhận báo đã nhận đồ'}
                                 </button>
                               )}
                             </div>

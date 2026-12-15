@@ -11,6 +11,7 @@ const app = (0, app_1.initializeApp)();
 const FIRESTORE_DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "(default)";
 const db = (0, firestore_1.getFirestore)(app, FIRESTORE_DATABASE_ID);
 const ACCOUNT_SUSPENSION_DURATION_MS = 7 * 24 * 3600 * 1000;
+const MAX_ACTIVE_HOLDS = 3;
 /**
  * FR-05 & NFR-01: Đặt giữ chỗ 24-48h & Tạo lịch hẹn nguyên tử chống Race Condition
  */
@@ -56,10 +57,16 @@ exports.createHoldOrder = (0, https_1.onCall)(async (request) => {
     const itemRef = db.collection("items").doc(itemId);
     const newHoldRef = db.collection("holds").doc();
     const newMeetupRef = db.collection("meetups").doc(newHoldRef.id);
+    const activeHoldsQuery = db
+        .collection("holds")
+        .where("requester_id", "==", requesterId)
+        .where("hold_status", "==", "active")
+        .limit(MAX_ACTIVE_HOLDS + 1);
     return await db.runTransaction(async (transaction) => {
-        const [requesterSnap, itemSnap] = await Promise.all([
+        const [requesterSnap, itemSnap, activeHoldsSnap] = await Promise.all([
             transaction.get(userRef),
             transaction.get(itemRef),
+            transaction.get(activeHoldsQuery),
         ]);
         if (!requesterSnap.exists) {
             throw new https_1.HttpsError("not-found", "Không tìm thấy hồ sơ sinh viên!");
@@ -80,6 +87,14 @@ exports.createHoldOrder = (0, https_1.onCall)(async (request) => {
             typeof requesterData.hold_locked_until.toMillis === "function" &&
             requesterData.hold_locked_until.toMillis() > nowMs) {
             throw new https_1.HttpsError("failed-precondition", "Quyền đặt giữ chỗ đang trong thời gian tạm khóa!");
+        }
+        const storedActiveCount = typeof requesterData.active_holds_count === "number" &&
+            Number.isFinite(requesterData.active_holds_count)
+            ? Math.max(0, Math.trunc(requesterData.active_holds_count))
+            : 0;
+        const effectiveActiveCount = Math.max(storedActiveCount, activeHoldsSnap.size);
+        if (effectiveActiveCount >= MAX_ACTIVE_HOLDS) {
+            throw new https_1.HttpsError("failed-precondition", `Bạn đã đạt giới hạn giữ chỗ tối đa ${MAX_ACTIVE_HOLDS} vật phẩm cùng lúc.`);
         }
         if (!itemSnap.exists) {
             throw new https_1.HttpsError("not-found", "Vật phẩm không tồn tại!");
@@ -113,12 +128,10 @@ exports.createHoldOrder = (0, https_1.onCall)(async (request) => {
             seller_id: itemData.seller_id,
             seller_summary: {
                 full_name: sellerData.full_name || itemData.seller_summary?.full_name || "Sinh viên",
-                phone_number: sellerData.phone_number || "",
             },
             requester_id: requesterId,
             requester_summary: {
                 full_name: requesterData.full_name || "Sinh viên",
-                phone_number: requesterData.phone_number || "",
             },
             meetup_summary: {
                 meetup_id: newMeetupRef.id,
@@ -152,6 +165,11 @@ exports.createHoldOrder = (0, https_1.onCall)(async (request) => {
         transaction.update(itemRef, {
             item_status: "held",
             active_hold_id: newHoldRef.id,
+            updated_at: now,
+        });
+        transaction.update(userRef, {
+            active_holds_count: effectiveActiveCount + 1,
+            last_trust_ref_id: newHoldRef.id,
             updated_at: now,
         });
         return {
@@ -242,11 +260,16 @@ exports.scheduledHoldAutoRelease = (0, scheduler_1.onSchedule)("every 5 minutes"
             }
             // BƯỚC 4: Trừ điểm và khóa quyền sinh viên vi phạm
             if (requesterSnap.exists) {
+                const currentHoldCount = typeof requesterData?.active_holds_count === "number" &&
+                    Number.isFinite(requesterData.active_holds_count)
+                    ? Math.max(0, Math.trunc(requesterData.active_holds_count) - 1)
+                    : 0;
                 tx.update(requesterRef, {
                     current_trust_score: newBalance,
                     hold_locked_until: holdLockedUntil,
                     status: nextStatus,
                     suspended_until: suspendedUntil,
+                    active_holds_count: currentHoldCount,
                     last_trust_ref_id: holdDoc.id,
                     updated_at: now,
                 });

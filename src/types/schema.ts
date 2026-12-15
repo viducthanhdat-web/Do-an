@@ -1,6 +1,8 @@
 export type UserRole = 'student' | 'manager' | 'admin';
 export type UserStatus = 'active' | 'suspended' | 'banned';
 
+export const MAX_ACTIVE_HOLDS = 3;
+
 export interface UserProfile {
   uid: string;
   student_id_code: string;
@@ -12,6 +14,7 @@ export interface UserProfile {
   account_deleted?: boolean;
   is_blacklisted?: boolean;
   current_trust_score: number;
+  active_holds_count?: number;
   status: UserStatus;
   suspended_until?: any | null;
   hold_locked_until: any | null;
@@ -367,6 +370,10 @@ export function normalizeUserDoc(
         : typeof raw?.trustScore === 'number'
         ? raw.trustScore
         : 100,
+    active_holds_count:
+      typeof raw?.active_holds_count === 'number' && Number.isFinite(raw.active_holds_count)
+        ? Math.max(0, Math.trunc(raw.active_holds_count))
+        : undefined,
     status: raw?.status || 'active',
     suspended_until: raw?.suspended_until ?? null,
     hold_locked_until: raw?.hold_locked_until ?? null,

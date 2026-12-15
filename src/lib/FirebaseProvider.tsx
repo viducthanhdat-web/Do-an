@@ -112,6 +112,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         avatar_url: firebaseUser.photoURL || '',
         role: isDefaultAdmin ? 'admin' : 'student',
         current_trust_score: 100,
+        active_holds_count: 0,
         status: 'active',
         suspended_until: null,
         hold_locked_until: null,

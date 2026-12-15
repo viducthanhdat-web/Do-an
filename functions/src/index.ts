@@ -11,6 +11,7 @@ const FIRESTORE_DATABASE_ID =
   process.env.FIRESTORE_DATABASE_ID || "(default)";
 const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 const ACCOUNT_SUSPENSION_DURATION_MS = 7 * 24 * 3600 * 1000;
+const MAX_ACTIVE_HOLDS = 3;
 
 interface CreateHoldOrderData {
   itemId?: unknown;
@@ -83,10 +84,17 @@ export const createHoldOrder = onCall(async (request) => {
   const newHoldRef = db.collection("holds").doc();
   const newMeetupRef = db.collection("meetups").doc(newHoldRef.id);
 
+  const activeHoldsQuery = db
+    .collection("holds")
+    .where("requester_id", "==", requesterId)
+    .where("hold_status", "==", "active")
+    .limit(MAX_ACTIVE_HOLDS + 1);
+
   return await db.runTransaction(async (transaction) => {
-    const [requesterSnap, itemSnap] = await Promise.all([
+    const [requesterSnap, itemSnap, activeHoldsSnap] = await Promise.all([
       transaction.get(userRef),
       transaction.get(itemRef),
+      transaction.get(activeHoldsQuery),
     ]);
 
     if (!requesterSnap.exists) {
@@ -119,6 +127,19 @@ export const createHoldOrder = onCall(async (request) => {
       throw new HttpsError(
         "failed-precondition",
         "Quyền đặt giữ chỗ đang trong thời gian tạm khóa!"
+      );
+    }
+
+    const storedActiveCount =
+      typeof requesterData.active_holds_count === "number" &&
+      Number.isFinite(requesterData.active_holds_count)
+        ? Math.max(0, Math.trunc(requesterData.active_holds_count))
+        : 0;
+    const effectiveActiveCount = Math.max(storedActiveCount, activeHoldsSnap.size);
+    if (effectiveActiveCount >= MAX_ACTIVE_HOLDS) {
+      throw new HttpsError(
+        "failed-precondition",
+        `Bạn đã đạt giới hạn giữ chỗ tối đa ${MAX_ACTIVE_HOLDS} vật phẩm cùng lúc.`
       );
     }
 
@@ -207,6 +228,12 @@ export const createHoldOrder = onCall(async (request) => {
     transaction.update(itemRef, {
       item_status: "held",
       active_hold_id: newHoldRef.id,
+      updated_at: now,
+    });
+
+    transaction.update(userRef, {
+      active_holds_count: effectiveActiveCount + 1,
+      last_trust_ref_id: newHoldRef.id,
       updated_at: now,
     });
 
@@ -310,11 +337,17 @@ export const scheduledHoldAutoRelease = onSchedule("every 5 minutes", async () =
 
       // BƯỚC 4: Trừ điểm và khóa quyền sinh viên vi phạm
       if (requesterSnap.exists) {
+        const currentHoldCount =
+          typeof requesterData?.active_holds_count === "number" &&
+          Number.isFinite(requesterData.active_holds_count)
+            ? Math.max(0, Math.trunc(requesterData.active_holds_count) - 1)
+            : 0;
         tx.update(requesterRef, {
           current_trust_score: newBalance,
           hold_locked_until: holdLockedUntil,
           status: nextStatus,
           suspended_until: suspendedUntil,
+          active_holds_count: currentHoldCount,
           last_trust_ref_id: holdDoc.id,
           updated_at: now,
         });
